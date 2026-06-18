@@ -1,0 +1,6 @@
+docker:
+  run:
+    container_name: data_annotator
+  image:
+    additional_image_keys:
+      - dependency

@@ -1,0 +1,9 @@
+# ros workspace stuff
+build/
+install/
+log/
+*.log
+*__pycache__/
+
+# vscode stuff
+.vscode/

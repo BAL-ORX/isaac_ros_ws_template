@@ -1,0 +1,18 @@
+# config_orx.yaml — configuration for orx_isaac_ros_h264_decoder.launch.py
+#
+# Pass a different path with:
+#   ros2 launch isaac_ros_h264_decoder orx_isaac_ros_h264_decoder.launch.py \
+#       config_path:=/path/to/file.yaml
+
+# ── H264 Decoder ──────────────────────────────────────────────────────────────
+decoder:
+  # QoS of the incoming H264 compressed topic.
+  # SENSOR_DATA = best_effort/volatile — use when subscribing from the encoder node
+  # SYSTEM_DEFAULT = reliable/volatile — use when replaying from a rosbag
+  compressed_qos: SENSOR_DATA
+
+  # Input H264 compressed topic (published by the encoder or rosbag)
+  compressed_topic: /zed/zed_node/rgb/color/rect/image_h264
+
+  # Output decoded image topic
+  image_topic: /zed/zed_node/rgb/color/rect/image_raw

@@ -1,0 +1,29 @@
+# syntax=docker/dockerfile:1
+# H264 encoder/decoder dependency layer — installs ROS 2 and system packages
+# required by isaac_ros_h264_encoder and isaac_ros_h264_decoder.
+#
+# This Dockerfile is discovered via scripts/.isaac_ros_common-config and
+# layered on top of the base Isaac ROS image by `isaac-ros activate --build-local`.
+#
+# To rebuild after changing this file:
+#   ./run_dev_orx.sh --rebuild
+
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+
+# Install apt packages needed by the workspace.
+# isaac_ros_common is listed explicitly because rosdep skips isaac_ros_* packages
+# (not in the standard rosdep database); they must be installed directly from
+# NVIDIA's apt repos which are already configured in the base image.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ros-jazzy-rmw-cyclonedds-cpp \
+    && rm -rf /var/lib/apt/lists/*
+
+# Pre-install all rosdep dependencies so colcon build doesn't need a network call.
+# Only package.xml files are copied here — source changes don't bust this cache layer.
+COPY --parents src/**/package.xml /tmp/src
+RUN apt-get update \
+    && rosdep update \
+    && rosdep install --from-paths /tmp/src --ignore-src -y -r \
+    && rm -rf /tmp/src /var/lib/apt/lists/*
+
