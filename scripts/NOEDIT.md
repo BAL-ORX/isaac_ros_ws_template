@@ -1,0 +1,26 @@
+# Do not edit anything in this directory by hand
+
+`scripts/` exists at this exact path because the Isaac ROS CLI hardcodes it
+(two internal CLI modules disagree about what `ISAAC_ROS_WS` means, and the
+only path both resolve to is `<workspace_root>/scripts/`). This template also
+uses it to host the run_dev/launch/build_package/deploy mechanism, since it's
+already fixed infrastructure.
+
+Nothing in here is project-specific:
+
+- `run_dev.sh`, `launch.sh`, `build_package.sh`, `deploy.sh`, `lib/common.sh` —
+  generic mechanism, identical across every project using this template.
+- `.isaac_ros_common-config`, `.build_image_layers.yaml` — static CLI config;
+  the orx/project Dockerfile split (see below) keeps these project-independent.
+- `.isaac-ros-cli/config.yaml` — **generated fresh on every `run_dev.sh`/
+  `launch.sh` invocation** from `config/project.env`'s `PROJECT_NAME`. It's
+  gitignored; don't hand-edit it, your changes will be overwritten on the next
+  run.
+- `docker/Dockerfile.orx` — generic packages every project needs.
+- `docker/Dockerfile.deploy`, `docker/entrypoint.sh` — standalone deploy image
+  recipe, built via plain `docker build` (see `scripts/deploy.sh`), decoupled
+  from the isaac-ros CLI.
+
+To adapt this template to a new project, edit files under `config/` instead:
+`config/project.env`, `config/cyclone_profile.xml`, `config/config_orx.yaml`,
+`config/dockerargs`, `config/docker/Dockerfile.project`.

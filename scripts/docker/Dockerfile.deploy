@@ -1,0 +1,36 @@
+# syntax=docker/dockerfile:1
+# Standalone deployable image — built via plain `docker build`, decoupled from
+# the isaac-ros CLI (never wired into scripts/.build_image_layers.yaml). Bakes
+# in a full colcon build of src/ and a ros2-launch entrypoint, so the image is
+# pullable and runnable without cloning this repo.
+#
+# Build with: ./scripts/deploy.sh build   (or `push` to also push to the registry)
+
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+
+WORKDIR /workspaces/isaac_ros-dev
+COPY src/ src/
+COPY config/cyclone_profile.xml config/cyclone_profile.xml
+COPY config/config_orx.yaml config/config_orx.yaml
+
+RUN source /opt/ros/${ROS_DISTRO:-jazzy}/setup.bash \
+    && colcon build \
+        --symlink-install \
+        --base-paths src/ \
+        --cmake-args=-DCMAKE_BUILD_TYPE=Release \
+        --parallel-workers $(nproc)
+
+# Baked-in runtime defaults from config/project.env — overridable via
+# `docker run -e KEY=value`.
+ARG LAUNCH_PKG
+ARG LAUNCH_FILE
+ENV LAUNCH_PKG=${LAUNCH_PKG}
+ENV LAUNCH_FILE=${LAUNCH_FILE}
+ENV CYCLONEDDS_URI=/workspaces/isaac_ros-dev/config/cyclone_profile.xml
+
+COPY scripts/docker/entrypoint.sh /usr/local/bin/isaac_entrypoint.sh
+RUN chmod +x /usr/local/bin/isaac_entrypoint.sh
+
+ENTRYPOINT ["/usr/local/bin/isaac_entrypoint.sh"]
+CMD []

@@ -1,0 +1,13 @@
+# config.yaml — default configurations for project code
+#
+# File containing the default parmeter configurations for project 
+# executables.
+# The file should ideally contain working configurations for all nodes
+# defined in the project. 
+# 
+# expected structure: 
+# /<node>: 
+#   <param>: <value> 
+#   <component>:
+#     <param>: <value> 
+# 

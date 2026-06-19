@@ -1,0 +1,30 @@
+# syntax=docker/dockerfile:1
+# Project dependency layer — installs ROS 2/system packages and rosdep deps
+# specific to this project's packages under src/.
+#
+# Generic packages needed by every project (rmw_cyclonedds_cpp, etc.) live one
+# layer down in scripts/docker/Dockerfile.orx instead — do not duplicate them
+# here.
+#
+# Discovered via scripts/.isaac_ros_common-config (search dir ../config/docker)
+# and layered on top of scripts/docker/Dockerfile.orx by
+# `isaac-ros activate --build-local`.
+#
+# To rebuild after changing this file:
+#   ./run_dev_orx.sh --rebuild
+
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+
+# Add any project-specific apt packages here, e.g.:
+# RUN apt-get update && apt-get install -y --no-install-recommends \
+#     ros-jazzy-my-dep \
+#     && rm -rf /var/lib/apt/lists/*
+
+# Pre-install all rosdep dependencies so colcon build doesn't need a network call.
+# Only package.xml files are copied here — source changes don't bust this cache layer.
+COPY --parents src/**/package.xml /tmp/src
+RUN apt-get update \
+    && rosdep update \
+    && rosdep install --from-paths /tmp/src --ignore-src -y -r \
+    && rm -rf /tmp/src /var/lib/apt/lists/*

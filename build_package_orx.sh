@@ -1,3 +1,3 @@
 #!/usr/bin/env bash
-# Canonical location is scripts/build_package.sh — this wrapper delegates there.
-exec "$(dirname "${BASH_SOURCE[0]}")/scripts/build_package.sh" "$@"
+# build_package_orx.sh — thin wrapper; real logic lives in scripts/build_package.sh.
+exec "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scripts/build_package.sh" "$@"

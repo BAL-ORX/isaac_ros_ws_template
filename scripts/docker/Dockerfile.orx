@@ -1,0 +1,19 @@
+# syntax=docker/dockerfile:1
+# Generic infra layer — installs packages every project on this template needs,
+# regardless of its own dependencies. IMMUTABLE: do not add project-specific
+# packages here, that belongs in config/docker/Dockerfile.project instead.
+#
+# Discovered via scripts/.isaac_ros_common-config and layered directly on top
+# of the base Isaac ROS image by `isaac-ros activate --build-local`.
+
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+
+# rmw_cyclonedds_cpp is required by every project in this template.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ros-jazzy-rmw-cyclonedds-cpp \
+    && rm -rf /var/lib/apt/lists/*
+ENV RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+
+# by default we use ROS_DOMAIN_ID=1 in the OR-X
+ENV ROS_DOMAIN_ID=1

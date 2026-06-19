@@ -1,10 +1,11 @@
 image_key_order:
-  - isaac_ros.dependency
+  - isaac_ros.orx.project
 
 context_overrides:
   isaac_ros: ..
   noble: ..
-  dependency: ../..
+  orx: ../..
+  project: ../..
 
 cache_to_registry_names: []
 cache_from_registry_names:
