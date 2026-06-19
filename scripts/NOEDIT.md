@@ -10,17 +10,25 @@ Nothing in here is project-specific:
 
 - `run_dev.sh`, `launch.sh`, `build_package.sh`, `deploy.sh`, `lib/common.sh` —
   generic mechanism, identical across every project using this template.
-- `.isaac_ros_common-config`, `.build_image_layers.yaml` — static CLI config;
-  the orx/project Dockerfile split (see below) keeps these project-independent.
-- `.isaac-ros-cli/config.yaml` — **generated fresh on every `run_dev.sh`/
-  `launch.sh` invocation** from `config/project.env`'s `PROJECT_NAME`. It's
-  gitignored; don't hand-edit it, your changes will be overwritten on the next
-  run.
+- `.isaac_ros_common-config`, `.isaac-ros-cli/config.yaml`,
+  `.build_image_layers.yaml` — **generated fresh on every
+  `run_dev.sh`/`launch.sh` invocation** by
+  `isaac_infra::discover_image_keys`/`render_common_config`/`render_cli_config`/
+  `render_build_image_layers` in `lib/common.sh`, from `config/project.env`'s
+  `PROJECT_NAME` plus whatever Dockerfiles are found under
+  `config/docker/`/`src/*/docker/`. All three are gitignored; don't hand-edit
+  them, your changes will be overwritten on the next run. Note:
+  `.isaac_ros_common-config`'s search dirs are listed out literally (one per
+  discovered `src/<pkg>/docker/`), not via a wildcard — the installed
+  isaac-ros-cli does not glob-expand this list.
 - `docker/Dockerfile.orx` — generic packages every project needs.
 - `docker/Dockerfile.deploy`, `docker/entrypoint.sh` — standalone deploy image
   recipe, built via plain `docker build` (see `scripts/deploy.sh`), decoupled
   from the isaac-ros CLI.
 
 To adapt this template to a new project, edit files under `config/` instead:
-`config/project.env`, `config/cyclone_profile.xml`, `config/config_orx.yaml`,
-`config/dockerargs`, `config/docker/Dockerfile.project`.
+`config/project.env`, `config/cyclone_profile.xml`, `config/config.yaml`,
+`config/dockerargs`, `config/docker/Dockerfile.project`. Optional vendor
+layers (`config/docker/Dockerfile.<key>`) and package-specific layers
+(`src/<pkg>/docker/Dockerfile.<key>`) are auto-discovered too — see
+`config/README.md`.

@@ -24,7 +24,10 @@ source "${WORKSPACE}/scripts/lib/common.sh"
 source "${WORKSPACE}/config/project.env"
 
 isaac_infra::set_image_vars
+isaac_infra::discover_image_keys
+isaac_infra::render_common_config
 isaac_infra::render_cli_config
+isaac_infra::render_build_image_layers
 
 # ── Docker args ───────────────────────────────────────────────────────────────
 # The Isaac ROS CLI reads dockerargs from $ISAAC_ROS_WS/scripts/.isaac_ros_dev-dockerargs,

@@ -7,6 +7,8 @@ source /opt/ros_ws/install/setup.bash 2>/dev/null || true
 
 set -euo pipefail
 
+# rosdep install is not needed here — all workspace dependencies are
+# pre-installed in the Docker image via Dockerfile.dependency.
 colcon build \
     --symlink-install \
     --base-paths src/ \

@@ -12,7 +12,7 @@ FROM ${BASE_IMAGE}
 WORKDIR /workspaces/isaac_ros-dev
 COPY src/ src/
 COPY config/cyclone_profile.xml config/cyclone_profile.xml
-COPY config/config_orx.yaml config/config_orx.yaml
+COPY config/config.yaml config/config.yaml
 
 RUN source /opt/ros/${ROS_DISTRO:-jazzy}/setup.bash \
     && colcon build \

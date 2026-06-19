@@ -1,3 +1,4 @@
+# Exclude colcon build artifacts and git history from the Docker build context.
 build/
 install/
 log/

@@ -24,7 +24,10 @@ source "${WORKSPACE}/scripts/lib/common.sh"
 source "${WORKSPACE}/config/project.env"
 
 isaac_infra::set_image_vars
+isaac_infra::discover_image_keys
+isaac_infra::render_common_config
 isaac_infra::render_cli_config
+isaac_infra::render_build_image_layers
 
 # Allow the launch file to be overridden as the first argument
 LAUNCH_FILE="${1:-${LAUNCH_FILE}}"

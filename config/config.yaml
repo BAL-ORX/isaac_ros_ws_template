@@ -1,13 +1,21 @@
 # config.yaml — default configurations for project code
 #
-# File containing the default parmeter configurations for project 
+# File containing the default parmeter configurations for project
 # executables.
 # The file should ideally contain working configurations for all nodes
-# defined in the project. 
+# defined in the project.
 # 
-# expected structure: 
-# /<node>: 
-#   <param>: <value> 
-#   <component>:
-#     <param>: <value> 
+# expected structure:
+# launch: 
+#   <arg>: <value>
+# ros_params:
+#   /<node>:
+#     ros__parameters:
+#       <param>: <value>
+# <package/node>:
+#   <param>: <value>
 # 
+# Parameter priority (highest → lowest):
+#   1. launch: section (passed as ROS 2 launch arguments)
+#   2. ros_params: section below (passed as ros_params_override_path)
+#   3. package/node-specific defaults
