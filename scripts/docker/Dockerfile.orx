@@ -13,7 +13,3 @@ FROM ${BASE_IMAGE}
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ros-jazzy-rmw-cyclonedds-cpp \
     && rm -rf /var/lib/apt/lists/*
-ENV RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
-
-# by default we use ROS_DOMAIN_ID=1 in the OR-X
-ENV ROS_DOMAIN_ID=1

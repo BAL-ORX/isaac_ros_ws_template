@@ -28,6 +28,8 @@ ARG LAUNCH_FILE
 ENV LAUNCH_PKG=${LAUNCH_PKG}
 ENV LAUNCH_FILE=${LAUNCH_FILE}
 ENV CYCLONEDDS_URI=/workspaces/isaac_ros-dev/config/cyclone_profile.xml
+ENV RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+ENV ROS_DOMAIN_ID=1
 
 COPY scripts/docker/entrypoint.sh /usr/local/bin/isaac_entrypoint.sh
 RUN chmod +x /usr/local/bin/isaac_entrypoint.sh
