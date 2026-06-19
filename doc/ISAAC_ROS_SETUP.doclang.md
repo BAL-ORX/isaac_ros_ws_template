@@ -85,7 +85,7 @@ project, all of these change — but only in `config/project.env`, never in
 | `CONTAINER_NAME` | Docker container name for the dev container; must be unique per project on the same host. Generated as `${PROJECT_NAME}_dev_container` — never hand-set. |
 | `NIC` | Host network interface name (e.g. `eth0`, `enp10s0`). Find with `ip link`. |
 | `cached_isaac_run_dev_image_local:latest` | The machine-global Docker image tag that `isaac-ros activate --use-cached-build-image` looks for. Written as late as possible (just before `exec`/`activate`) to minimise the race window when multiple projects start simultaneously. |
-| `IMAGE_KEY_ORDER` / `IMAGE_CONTEXT_OVERRIDES` | Bash globals set by `scripts/lib/common.sh`'s `isaac_infra::discover_image_keys` — the discovered, ordered list of Docker layer keys and their `context_overrides` paths. Not project-specific config; computed fresh from what's on disk every invocation. See @architecture. |
+| `IMAGE_KEY_ORDER` / `IMAGE_CONTEXT_OVERRIDES` / `IMAGE_PKG_DOCKER_DIRS` | Bash globals set by `scripts/lib/common.sh`'s `isaac_infra::discover_image_keys` — the discovered, ordered list of Docker layer keys, their `context_overrides` paths, and the literal directories of every discovered `src/*/docker/` (needed because the installed CLI does not glob-expand search dirs). Not project-specific config; computed fresh from what's on disk every invocation. See @architecture. |
 | `CACHED_LOCAL` | Project-specific tag: `cached_isaac_run_dev_image_local_${PROJECT_NAME}:latest`. Used for all image resolution and consistency checks; stamped to the global tag only at the last moment. |
 | `DEV_IMAGE` | Registry image: `${REGISTRY}/${PROJECT_NAME}:dev`. |
 | `DEPLOY_IMAGE` | Registry image: `${REGISTRY}/${PROJECT_NAME}:${DEPLOY_TAG}`. Standalone, runnable with no repo present. |
@@ -124,14 +124,19 @@ WORKSPACE/
     ├── launch.sh               ← GENERIC, real body of launch_orx.sh
     ├── build_package.sh        ← GENERIC, real body of build_package_orx.sh
     ├── deploy.sh                — build/push the standalone deploy image (invoked directly)
-    ├── .isaac_ros_common-config        — tells CLI where to find Dockerfiles (static;
-    │                                      includes a `../src/*/docker` glob entry)
+    ├── .isaac_ros_common-config        — GENERATED on every invocation, gitignored
+    │                                     (Dockerfile search dirs — each discovered
+    │                                     src/<pkg>/docker/ listed explicitly; the
+    │                                     installed CLI does not glob-expand this array)
     ├── .isaac_ros_dev-dockerargs       — DOES NOT EXIST in this template (see Docker args section)
     ├── .isaac-ros-cli/
     │   └── config.yaml                — GENERATED on every invocation, gitignored
     ├── .build_image_layers.yaml       — GENERATED on every invocation, gitignored
     │                                     (image_key_order, build contexts — see
     │                                     @architecture's "Layer discovery" section)
+    ├── TEMPLATE_VERSION                — hand-maintained version string (template
+    │                                     maintainer only — see "Template versioning"
+    │                                     in doc/ISAAC_ROS_ENV.md)
     └── docker/
         ├── Dockerfile.orx             — generic infra packages, fixed
         ├── Dockerfile.deploy          — standalone deploy image recipe
@@ -185,7 +190,7 @@ project to support these would break the "scripts/ is immutable mechanism"
 rule. Instead, both extra layer kinds are **auto-discovered from what's on
 disk**, by `scripts/lib/common.sh`'s `isaac_infra::discover_image_keys`
 (called once per `run_dev.sh`/`launch.sh` invocation, before
-`render_cli_config`/`render_build_image_layers`):
+`render_common_config`/`render_cli_config`/`render_build_image_layers`):
 
 | Layer kind | Discovered from | Sort order | `context_overrides` |
 |---|---|---|---|
@@ -205,23 +210,39 @@ conflicting packages, before `isaac-ros activate` is ever invoked.
 Package-specific keys MUST therefore be globally unique across the whole
 `src/` tree.
 
+**Verified CLI behaviour — no glob expansion in `CONFIG_DOCKER_SEARCH_DIRS`:**
+the installed isaac-ros-cli's `resolve_dockerfiles()` checks each configured
+search dir with `Path.is_file()` literally; it does **not** glob-expand
+wildcard entries like `../src/*/docker`, even though the file is bash-sourced.
+A literal wildcard in that array silently never matches anything. Because of
+this, `isaac_infra::discover_image_keys` also collects the resolved,
+literal directory list for every package Dockerfile it finds
+(`IMAGE_PKG_DOCKER_DIRS`), and `isaac_infra::render_common_config` writes
+each one out explicitly into a regenerated `.isaac_ros_common-config` —
+`scripts/.isaac_ros_common-config` is therefore **also a generated,
+gitignored artifact**, not the static file earlier template versions shipped.
+
 To add a layer: just drop the Dockerfile (and, for vendor layers, its
-auxiliary assets) in the right place and re-run — `scripts/` and
-`scripts/.isaac_ros_common-config`/`.build_image_layers.yaml` need no edits.
+auxiliary assets) in the right place and re-run — nothing under `scripts/`
+needs hand-editing, even though `.isaac_ros_common-config` now changes
+per-project too (it's generated, like the other two).
 
-## Why `scripts/.isaac-ros-cli/config.yaml` and `scripts/.build_image_layers.yaml` are generated, not committed
+## Why all three CLI config files are generated, not committed
 
-Both files' content is now fully derivable from what's on disk (project name
-plus discovered layer keys). Rather than hand-edit near-static files,
-`scripts/lib/common.sh`'s `isaac_infra::render_cli_config` and
-`isaac_infra::render_build_image_layers` regenerate them from
+`scripts/.isaac-ros-cli/config.yaml`, `scripts/.build_image_layers.yaml`, and
+`scripts/.isaac_ros_common-config` are all fully derivable from what's on
+disk (project name plus discovered layer keys/directories). Rather than
+hand-edit near-static files, `scripts/lib/common.sh`'s
+`isaac_infra::render_cli_config`, `isaac_infra::render_build_image_layers`,
+and `isaac_infra::render_common_config` regenerate them from
 `config/project.env`'s `PROJECT_NAME` and the `IMAGE_KEY_ORDER`/
-`IMAGE_CONTEXT_OVERRIDES` globals set by `isaac_infra::discover_image_keys`,
-at the start of every `run_dev.sh`/`launch.sh` invocation. Both are
-gitignored. An agent must never treat either file as source of truth — read
-`config/project.env`'s `PROJECT_NAME` for `container_name`
-(`${PROJECT_NAME}_dev_container`), and read what's actually on disk under
-`config/docker/`/`src/*/docker/` for the layer composition.
+`IMAGE_CONTEXT_OVERRIDES`/`IMAGE_PKG_DOCKER_DIRS` globals set by
+`isaac_infra::discover_image_keys`, at the start of every
+`run_dev.sh`/`launch.sh` invocation. All three are gitignored. An agent must
+never treat any of them as source of truth — read `config/project.env`'s
+`PROJECT_NAME` for `container_name` (`${PROJECT_NAME}_dev_container`), and
+read what's actually on disk under `config/docker/`/`src/*/docker/` for the
+layer composition.
 
 ## Docker args loading — CLI limitation and workaround
 
@@ -583,13 +604,14 @@ Save as `run_dev_<SUFFIX>.sh`; equivalent wrappers for `launch_<SUFFIX>.sh` →
 ## Step 9 — Verify `scripts/` is untouched
 
 Everything under `scripts/` (`run_dev.sh`, `launch.sh`, `build_package.sh`,
-`deploy.sh`, `lib/common.sh`, `.isaac_ros_common-config`,
-`docker/Dockerfile.orx`, `docker/Dockerfile.deploy`, `docker/entrypoint.sh`)
-ships with the template unmodified — note `.build_image_layers.yaml` is now a
-generated artifact (see @architecture's "Layer discovery"), so it isn't part
-of this check. If any of these need to change to support a new project, that
-is a sign the change belongs in `config/` instead — stop and reconsider
-before editing `scripts/`.
+`deploy.sh`, `lib/common.sh`, `docker/Dockerfile.orx`,
+`docker/Dockerfile.deploy`, `docker/entrypoint.sh`, `TEMPLATE_VERSION`) ships
+with the template unmodified — note `.isaac_ros_common-config`,
+`.build_image_layers.yaml`, and `.isaac-ros-cli/config.yaml` are all
+generated artifacts (see @architecture's "Layer discovery"), so they aren't
+part of this check. If any of these need to change to support a new
+project, that is a sign the change belongs in `config/` instead — stop and
+reconsider before editing `scripts/`.
 
 ## Step 10 (optional) — Add a vendor or package-specific layer
 
@@ -625,15 +647,17 @@ each constraint after making changes.
 | C6 | The `context_overrides` entries for `isaac_ros`, `orx`, and `project` MUST resolve to the workspace root. Auto-discovered vendor keys (`config/docker/Dockerfile.<key>`) MUST NOT get an explicit override (so they default to `config/docker/` as context). Auto-discovered package keys (`src/*/docker/Dockerfile.<key>`) MUST be overridden to `..` (so the package's own directory is the context). |
 | C7 | `.dockerignore` MUST exclude `build/`, `install/`, `log/`, `.git/`. |
 | C8 | Only `package.xml` files are `COPY`-ed in `config/docker/Dockerfile.project` — never source files. (`scripts/docker/Dockerfile.deploy` is the deliberate exception — it `COPY`s full `src/`.) |
-| C9 | Nothing under `scripts/` is hand-edited per project — see `scripts/NOEDIT.md`. |
+| C9 | Nothing under `scripts/` is hand-edited per project, with exactly one exception: `scripts/TEMPLATE_VERSION`, bumped only by the template repo's own maintainer, never by a project that forked/merged from it — see `scripts/NOEDIT.md` and "Template versioning" in `doc/ISAAC_ROS_ENV.md`. |
 | C10 | `ISAAC_ROS_WS` MUST be `WORKSPACE/scripts` for all `isaac-ros activate` calls (required by `isaac_ros_common_config_utils.py` for build config discovery; this is also where this template's own mechanism scripts live — unchanged by the restructure). |
 | C11 | `config/dockerargs` MUST be read by `scripts/run_dev.sh`/`scripts/launch.sh` (via `scripts/lib/common.sh`'s `isaac_infra::build_docker_args_file`) and injected into `$DOCKER_ARGS_FILE` — never rely on the CLI to find a `scripts/.isaac_ros_dev-dockerargs` file, which this template does not maintain. |
 | C12 | The `CACHED_LOCAL`/global-tag-stamping logic MUST be implemented once in `scripts/lib/common.sh` (`isaac_infra::set_image_vars`, `isaac_infra::consistency_guard`, `isaac_infra::stamp_global_cache`) and used identically by both `scripts/run_dev.sh` and `scripts/launch.sh` — not duplicated inline. |
-| C13 | `scripts/.isaac-ros-cli/config.yaml` and `scripts/.build_image_layers.yaml` MUST both be generated artifacts (via `isaac_infra::render_cli_config` and `isaac_infra::render_build_image_layers` respectively), gitignored, never committed with project-specific content. |
+| C13 | `scripts/.isaac-ros-cli/config.yaml`, `scripts/.build_image_layers.yaml`, and `scripts/.isaac_ros_common-config` MUST all be generated artifacts (via `isaac_infra::render_cli_config`, `isaac_infra::render_build_image_layers`, and `isaac_infra::render_common_config` respectively), gitignored, never committed with project-specific content. |
 | C14 | `scripts/docker/Dockerfile.deploy` MUST NOT be referenced by `scripts/.build_image_layers.yaml` or any `isaac-ros activate` invocation — it is built exclusively via plain `docker build`/buildx in `scripts/deploy.sh`, fully decoupled from the isaac-ros CLI. |
 | C15 | `LAUNCH_PKG` and `LAUNCH_FILE` MUST be passed as both `ARG` and `ENV` in `scripts/docker/Dockerfile.deploy` so they have build-time defaults from `config/project.env` and remain overridable via `docker run -e`. |
 | C16 | `image_key_order` in `scripts/.build_image_layers.yaml` MUST contain exactly one list entry (a dot-joined compound string) — the isaac-ros CLI silently ignores any entry beyond the first. |
 | C17 | Package-specific image keys discovered from `src/*/docker/Dockerfile.<key>` MUST be unique across the whole `src/` tree. `isaac_infra::discover_image_keys` MUST abort with an error naming both conflicting packages if the same key is found under two different package directories — never let a collision pass through silently. |
+| C18 | `scripts/CONFIG_DOCKER_SEARCH_DIRS` entries written by `isaac_infra::render_common_config` MUST be literal, fully-resolved directory paths, never a wildcard/glob pattern — the installed isaac-ros-cli's `resolve_dockerfiles()` checks each entry with a literal file existence test and does not glob-expand. |
+| C19 | `scripts/TEMPLATE_VERSION` MUST exist, contain a single semver-shaped line, and be bumped only by the template repo's own maintainer in the same commit as the mechanism change it describes — never by a downstream project, and never accompanied by a changelog file (git history on the template's `main` is the source of truth for *why*; the file only records *that* and *how much*). |
 
 
 # @validation
@@ -656,11 +680,11 @@ for f in \
     scripts/build_package.sh \
     scripts/deploy.sh \
     scripts/lib/common.sh \
-    scripts/.isaac_ros_common-config \
     scripts/docker/Dockerfile.orx \
     scripts/docker/Dockerfile.deploy \
     scripts/docker/entrypoint.sh \
-    scripts/NOEDIT.md; do
+    scripts/NOEDIT.md \
+    scripts/TEMPLATE_VERSION; do
     test -f "$f" || echo "MISSING: $f"
 done
 
@@ -697,11 +721,13 @@ for fn in isaac_infra::set_image_vars isaac_infra::consistency_guard isaac_infra
     grep -q "$fn" scripts/launch.sh || echo "VIOLATION C12: $fn not called from launch.sh"
 done
 
-# 4d. Constraint C13 — generated CLI config + build layers are gitignored, not committed
+# 4d. Constraint C13 — generated CLI config + build layers + common-config are gitignored, not committed
 git check-ignore -q scripts/.isaac-ros-cli/config.yaml \
     || echo "VIOLATION C13: scripts/.isaac-ros-cli/config.yaml is not gitignored"
 git check-ignore -q scripts/.build_image_layers.yaml \
     || echo "VIOLATION C13: scripts/.build_image_layers.yaml is not gitignored"
+git check-ignore -q scripts/.isaac_ros_common-config \
+    || echo "VIOLATION C13: scripts/.isaac_ros_common-config is not gitignored"
 
 # 4e. Constraint C14 — Dockerfile.deploy not wired into the CLI build
 test -f scripts/.build_image_layers.yaml \
@@ -722,6 +748,19 @@ for f in scripts/run_dev.sh scripts/launch.sh; do
 done
 grep -q "duplicate package image key" scripts/lib/common.sh \
     || echo "VIOLATION C17: no collision check found in isaac_infra::discover_image_keys"
+
+# 4h. Constraint C18 — common-config search dirs are literal paths, not globs
+grep -q "isaac_infra::render_common_config" scripts/lib/common.sh \
+    || echo "VIOLATION C18: isaac_infra::render_common_config not defined in common.sh"
+if [[ -f scripts/.isaac_ros_common-config ]] && grep -q '[*?]' scripts/.isaac_ros_common-config; then
+    echo "VIOLATION C18: scripts/.isaac_ros_common-config contains a glob character"
+fi
+
+# 4i. Constraint C19 — TEMPLATE_VERSION exists and looks like a semver line
+test -f scripts/TEMPLATE_VERSION || echo "VIOLATION C19: scripts/TEMPLATE_VERSION is missing"
+grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' scripts/TEMPLATE_VERSION \
+    || echo "VIOLATION C19: scripts/TEMPLATE_VERSION does not contain a single semver line"
+test -f CHANGELOG.md && echo "VIOLATION C19: CHANGELOG.md should not exist — git history is the source of truth"
 
 # 5. Constraint C5/C16 — key sync, generated at runtime
 echo "Run ./run_dev_<SUFFIX>.sh once, then inspect:"

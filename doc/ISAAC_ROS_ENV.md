@@ -29,11 +29,12 @@ src/
 scripts/                  — HIDDEN/IMMUTABLE: do not hand-edit, see scripts/NOEDIT.md
   run_dev.sh, launch.sh, build_package.sh, deploy.sh, lib/common.sh
                            — real mechanism behind the three root wrappers + the deploy image build
-  .isaac_ros_common-config
-                           — static isaac-ros-cli config (CLI-mandated path; includes the
-                             search-dir globs that make auto-discovery work)
-  .build_image_layers.yaml, .isaac-ros-cli/config.yaml
+  .isaac_ros_common-config, .build_image_layers.yaml, .isaac-ros-cli/config.yaml
                            — GENERATED on every run_dev.sh/launch.sh invocation, gitignored
+                             (.isaac_ros_common-config lists every discovered src/<pkg>/docker/
+                             directory out explicitly — the installed CLI does not glob-expand
+                             search dirs, so a wildcard entry would silently match nothing)
+  TEMPLATE_VERSION         — hand-maintained version string (template maintainer only)
   docker/
     Dockerfile.orx         — generic infra packages every project needs
     Dockerfile.deploy, entrypoint.sh
@@ -374,6 +375,66 @@ Nothing under `scripts/` needs to change — that's the point of the split, and 
 even for the two optional rows above: both are auto-discovered, not wired in by hand.
 The root wrappers (`run_dev_orx.sh`, `launch_orx.sh`, `build_package_orx.sh`) are fully
 generic and require no changes either.
+
+---
+
+## Template versioning
+
+Every project forked from this template carries a single version marker,
+`scripts/TEMPLATE_VERSION` (plain text, one line, e.g. `0.1.0`) — the one
+hand-edited file under `scripts/` (see `scripts/NOEDIT.md`). It answers "which
+template version is this project on?" at a glance:
+
+```bash
+cat scripts/TEMPLATE_VERSION
+```
+
+### Syncing a project with the template
+
+Add the template repo as a second remote and merge its history in:
+
+```bash
+git remote add template <TEMPLATE_REPOSITORY_URL>
+git fetch template
+git merge template/main --allow-unrelated-histories
+```
+
+Because everything under `scripts/` is identical across every project using
+this template (nothing there is ever hand-edited downstream), this merge
+should resolve `scripts/` cleanly and bring in whatever `TEMPLATE_VERSION`
+the template was at — no separate manual bump needed on the project side.
+Conflicts are expected only under `config/` and `src/`, where a project
+legitimately diverges from the template's placeholder defaults; resolve
+those by keeping the project's own version unless the merge is specifically
+about picking up a template-side config convention change.
+
+### Bumping `TEMPLATE_VERSION` (template maintainers only)
+
+Bump it in the same commit as the mechanism change it describes, using
+semver:
+
+- **MAJOR** — a breaking change to the `scripts/`↔`config/` contract (e.g. a
+  new required `config/project.env` variable, a renamed file `scripts/`
+  expects to find) that requires an already-forked project to take action
+  after merging.
+- **MINOR** — a new optional capability, backward compatible (e.g. the
+  vendor/package Docker layer auto-discovery added in `0.1.0` — projects
+  that don't use it are unaffected).
+- **PATCH** — bug fixes or doc-only changes with no behavioural change for
+  projects already working correctly.
+
+No changelog is kept — git history on the template repo's `main` branch is
+the source of truth for *why* a version changed; `TEMPLATE_VERSION` only
+records *that* it changed and by how much, so a project knows at a glance
+whether it's behind and how disruptive catching up is likely to be.
+
+### Future: automatic version checks
+
+Not implemented yet, but the marker is designed for it: a downstream
+project's CI can run `git fetch template && git show
+template/main:scripts/TEMPLATE_VERSION` and compare the result against the
+local file (e.g. with `sort -V`) to warn when the project has drifted behind
+the template, without needing a full merge.
 
 ---
 

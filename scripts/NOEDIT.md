@@ -26,6 +26,13 @@ Nothing in here is project-specific:
   recipe, built via plain `docker build` (see `scripts/deploy.sh`), decoupled
   from the isaac-ros CLI.
 
+**One deliberate exception:** `TEMPLATE_VERSION` is a plain, hand-maintained
+version string — but it is only ever bumped by the *template repo's*
+maintainer, as part of a commit that changes the mechanism, never by a
+project that has forked/merged from the template. See "Template versioning"
+in `doc/ISAAC_ROS_ENV.md` for the bump convention and how a project tracks
+which template version it's synced to.
+
 To adapt this template to a new project, edit files under `config/` instead:
 `config/project.env`, `config/cyclone_profile.xml`, `config/config.yaml`,
 `config/dockerargs`, `config/docker/Dockerfile.project`. Optional vendor
