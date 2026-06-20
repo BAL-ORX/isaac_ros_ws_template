@@ -29,6 +29,7 @@ fi
 echo "[deploy] Building ${DEPLOY_IMAGE} from base ${DEV_IMAGE}..."
 docker build \
     -f "${WORKSPACE}/scripts/docker/Dockerfile.deploy" \
+    --provenance=false \
     --build-arg BASE_IMAGE="${DEV_IMAGE}" \
     --build-arg LAUNCH_PKG="${LAUNCH_PKG}" \
     --build-arg LAUNCH_FILE="${LAUNCH_FILE}" \

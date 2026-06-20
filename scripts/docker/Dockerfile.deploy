@@ -9,11 +9,33 @@
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
 
+# Baked-in runtime defaults from config/project.env — overridable via
+# `docker run -e KEY=value`.
+ARG LAUNCH_PKG
+ENV LAUNCH_PKG=${LAUNCH_PKG}
+
+ARG LAUNCH_FILE
+ENV LAUNCH_FILE=${LAUNCH_FILE}
+
+ARG HOST_USER_UID
+ENV HOST_USER_UID=${HOST_USER_UID:-1000}
+
+ARG HOST_USER_GID
+ENV HOST_USER_GID=${HOST_USER_GID:-1000}
+
+# setup workdir
 WORKDIR /workspaces/isaac_ros-dev
 COPY src/ src/
-COPY config/cyclone_profile.xml config/cyclone_profile.xml
-COPY config/config.yaml config/config.yaml
+COPY config/ config/
 
+# Make sure all rosdep dependencies are fulfilled colcon build doesn't need a network call.
+# Only package.xml files are copied here — source changes don't bust this cache layer.
+RUN apt-get update \
+    && rosdep update --rosdistro ${ROS_DISTRO:-jazzy} \
+    && rosdep install --rosdistro ${ROS_DISTRO:-jazzy} --from-paths src --ignore-src -y \
+    && rm -rf /var/lib/apt/lists/*
+
+# build workspace
 RUN source /opt/ros/${ROS_DISTRO:-jazzy}/setup.bash \
     && colcon build \
         --symlink-install \
@@ -21,18 +43,5 @@ RUN source /opt/ros/${ROS_DISTRO:-jazzy}/setup.bash \
         --cmake-args=-DCMAKE_BUILD_TYPE=Release \
         --parallel-workers $(nproc)
 
-# Baked-in runtime defaults from config/project.env — overridable via
-# `docker run -e KEY=value`.
-ARG LAUNCH_PKG
-ARG LAUNCH_FILE
-ENV LAUNCH_PKG=${LAUNCH_PKG}
-ENV LAUNCH_FILE=${LAUNCH_FILE}
-ENV CYCLONEDDS_URI=/workspaces/isaac_ros-dev/config/cyclone_profile.xml
-ENV RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
-ENV ROS_DOMAIN_ID=1
-
-COPY scripts/docker/entrypoint.sh /usr/local/bin/isaac_entrypoint.sh
-RUN chmod +x /usr/local/bin/isaac_entrypoint.sh
-
-ENTRYPOINT ["/usr/local/bin/isaac_entrypoint.sh"]
-CMD []
+ENTRYPOINT ["/usr/local/bin/scripts/workspace-entrypoint.sh"]
+CMD ["bash", "-c", "source /workspaces/isaac_ros-dev/install/setup.bash && ros2 launch ${LAUNCH_PKG} ${LAUNCH_FILE}"]

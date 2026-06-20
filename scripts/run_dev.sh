@@ -25,6 +25,7 @@ source "${WORKSPACE}/config/project.env"
 
 isaac_infra::set_image_vars
 isaac_infra::discover_image_keys
+isaac_infra::check_entrypoint_additions
 isaac_infra::render_common_config
 isaac_infra::render_cli_config
 isaac_infra::render_build_image_layers
@@ -37,6 +38,11 @@ isaac_infra::render_build_image_layers
 export DOCKER_ARGS_FILE="$(isaac_infra::build_docker_args_file)"
 
 isaac_infra::setup_xauth
+
+# HOME override for the remainder of this script, scoped to the `isaac-ros
+# activate` subprocess calls below — see isaac_infra::isolated_home. Must come
+# after setup_xauth, which reads the real ~/.Xauthority via `xauth nlist`.
+export HOME="$(isaac_infra::isolated_home)"
 
 # ── Image resolution ─────────────────────────────────────────────────────────
 # All image state is tracked via CACHED_LOCAL (project-specific tag) so that

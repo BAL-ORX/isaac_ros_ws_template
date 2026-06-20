@@ -25,6 +25,7 @@ source "${WORKSPACE}/config/project.env"
 
 isaac_infra::set_image_vars
 isaac_infra::discover_image_keys
+isaac_infra::check_entrypoint_additions
 isaac_infra::render_common_config
 isaac_infra::render_cli_config
 isaac_infra::render_build_image_layers
@@ -76,6 +77,11 @@ HEREDOC
 isaac_infra::stamp_global_cache
 
 isaac_infra::setup_xauth
+
+# HOME override for the `isaac-ros activate` call below — see
+# isaac_infra::isolated_home. Must come after setup_xauth, which reads the
+# real ~/.Xauthority via `xauth nlist`.
+export HOME="$(isaac_infra::isolated_home)"
 
 # ── Ensure a container is running ───────────────────────────────────────────
 if ! docker ps --quiet --filter "name=^/${CONTAINER}$" | grep -q .; then

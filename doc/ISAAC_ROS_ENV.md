@@ -19,26 +19,22 @@ config/                  — VISIBLE: everything you edit when adapting this tem
   dockerargs              — extra docker run flags (privileges, env vars)
   docker/
     Dockerfile.project    — project-specific apt packages + rosdep install
-    Dockerfile.<key>      — OPTIONAL vendor/extra layer(s), auto-discovered (e.g. Dockerfile.zed)
-
-src/
-  <pkg>/
-    docker/
-      Dockerfile.<key>    — OPTIONAL package-specific layer, auto-discovered
+    Dockerfile.<key>      — OPTIONAL vendor/extra layer(s), auto-discovered (e.g. Dockerfile.zed).
+                             Can be a symlink into a package under src/ (e.g. a submodule's
+                             own Dockerfile) — see "Docker image layer architecture" below.
 
 scripts/                  — HIDDEN/IMMUTABLE: do not hand-edit, see scripts/NOEDIT.md
   run_dev.sh, launch.sh, build_package.sh, deploy.sh, lib/common.sh
                            — real mechanism behind the three root wrappers + the deploy image build
   .isaac_ros_common-config, .build_image_layers.yaml, .isaac-ros-cli/config.yaml
                            — GENERATED on every run_dev.sh/launch.sh invocation, gitignored
-                             (.isaac_ros_common-config lists every discovered src/<pkg>/docker/
-                             directory out explicitly — the installed CLI does not glob-expand
-                             search dirs, so a wildcard entry would silently match nothing)
+                             (.isaac_ros_common-config's search dirs are a fixed literal list —
+                             the installed CLI does not glob-expand search dirs, so a wildcard
+                             entry would silently match nothing)
   TEMPLATE_VERSION         — hand-maintained version string (template maintainer only)
   docker/
     Dockerfile.orx         — generic infra packages every project needs
-    Dockerfile.deploy, entrypoint.sh
-                           — standalone deploy image recipe (plain `docker build`, decoupled from isaac-ros CLI)
+    Dockerfile.deploy      — standalone deploy image recipe (plain `docker build`, decoupled from isaac-ros CLI)
 ```
 
 Why two Dockerfiles for the dependency layer? `Dockerfile.orx` (in `scripts/`) installs
@@ -194,10 +190,9 @@ The dev image is derived as `${REGISTRY}/${PROJECT_NAME}:dev`; the deploy image 
 Everything under `scripts/` is machine-owned: either static template mechanism, or
 (for `scripts/.isaac-ros-cli/config.yaml` and `scripts/.build_image_layers.yaml`)
 regenerated fresh on every invocation from `config/project.env` and whatever
-Dockerfiles are discovered under `config/docker/`/`src/*/docker/`. See
-`scripts/NOEDIT.md`. If you think you need to edit something in `scripts/`,
-you almost certainly want to edit or add a file under `config/` (or your
-package's own `docker/` directory) instead.
+Dockerfiles are discovered under `config/docker/`. See `scripts/NOEDIT.md`. If
+you think you need to edit something in `scripts/`, you almost certainly want
+to edit or add a file under `config/` instead.
 
 ### `config/docker/Dockerfile.project` — project dependency layer
 
@@ -221,20 +216,35 @@ RUN apt-get update \
     && rm -rf /tmp/src /var/lib/apt/lists/*
 ```
 
-### `config/docker/Dockerfile.<key>` and `src/<pkg>/docker/Dockerfile.<key>` — optional extra layers
+### `config/docker/Dockerfile.<key>` — optional extra (vendor) layer
 
-Only needed for complex projects. Drop a Dockerfile in either location and
-it's picked up automatically on the next `run_dev_orx.sh`/`launch_orx.sh` —
-no changes under `scripts/` required:
+Only needed for complex projects. Drop a Dockerfile at
+`config/docker/Dockerfile.<key>` (e.g. `Dockerfile.zed`) and it's picked up
+automatically on the next `run_dev_orx.sh`/`launch_orx.sh` — no changes under
+`scripts/` required. It's a project-level opt-in extra, built between `orx`
+and `project`. Its build context is `config/docker/` itself, so ship any
+auxiliary assets (install scripts, arch-specific package lists) as siblings
+there.
 
-- **Vendor layer** (`config/docker/Dockerfile.<key>`, e.g. `Dockerfile.zed`)
-  — a project-level opt-in extra, built between `orx` and `project`. Its
-  build context is `config/docker/` itself, so ship any auxiliary assets
-  (install scripts, arch-specific package lists) as siblings there.
-- **Package-specific layer** (`src/<pkg>/docker/Dockerfile.<key>`, e.g. a
-  compression-node Dockerfile) — built after `project`, with the package's
-  own directory as build context. The key must be globally unique across
-  all packages under `src/`.
+If the Dockerfile you want actually lives inside a package under `src/`
+(e.g. a git submodule ships its own compression-node Dockerfile), symlink it
+into `config/docker/` instead of pointing discovery at `src/` directly:
+```bash
+ln -s ../../src/<pkg>/docker/Dockerfile.<key> config/docker/Dockerfile.<key>
+```
+It's then discovered as an ordinary vendor layer. Since build context is
+still `config/docker/` itself, any sibling assets that Dockerfile `COPY`s
+must also be symlinked (or copied) into `config/docker/`.
+
+**Why not auto-discover `src/*/docker/` directly?** Earlier template
+versions did. It broke down in practice: third-party ROS packages vendored
+under `src/` (commonly as git submodules) often ship their own unrelated
+`docker/` directory for their own out-of-tree Docker workflows, and the
+`src/*/docker/Dockerfile.*` glob could not tell that apart from an
+intentional layer for this template — causing spurious or colliding image
+layers with no way to opt out per-package. The symlink pattern above gives
+the same capability without silently vacuuming up every submodule's
+unrelated Dockerfiles.
 
 See [Docker image layer architecture](#docker-image-layer-architecture) for
 the full discovery rules.
@@ -303,7 +313,6 @@ Use `ip link` on the host to find the correct interface name.
 | `orx` | `scripts/docker/Dockerfile.orx` | Generic infra packages, never project-specific |
 | *(vendor, optional)* | `config/docker/Dockerfile.<key>` | Project-level opt-in extras, e.g. a ZED SDK layer |
 | `project` | `config/docker/Dockerfile.project` | This project's ROS packages and rosdep deps |
-| *(package, optional)* | `src/<pkg>/docker/Dockerfile.<key>` | A submodule package's own layer, e.g. a compression-node Dockerfile |
 
 `isaac_ros` and `orx` are always present; `project` is always present and
 always last among the `config/docker/` keys. Everything else is **discovered
@@ -313,12 +322,10 @@ from what's on disk**, not hand-listed:
   vendor layer, sorted alphabetically, inserted before `project`. Its build
   context defaults to `config/docker/` itself — so a vendor layer brings any
   auxiliary assets (install scripts, arch-specific package lists) as
-  siblings under `config/docker/`, not via the whole repo.
-- Every `src/<pkg>/docker/Dockerfile.<key>` is a package-specific layer,
-  sorted alphabetically, inserted after `project`, with the package's own
-  directory (`src/<pkg>/`) as build context. These keys must be globally
-  unique across `src/` — the discovery step aborts loudly if two packages
-  define the same key.
+  siblings under `config/docker/`, not via the whole repo. A vendor
+  Dockerfile that actually lives inside a package under `src/` is brought in
+  via a symlink placed at `config/docker/Dockerfile.<key>` — see
+  [the section above](#configdockerdockerfilekey--optional-extra-vendor-layer).
 
 This discovery (`scripts/lib/common.sh`'s `isaac_infra::discover_image_keys`)
 runs on every `run_dev.sh`/`launch.sh` invocation and produces both
@@ -327,16 +334,16 @@ runs on every `run_dev.sh`/`launch.sh` invocation and produces both
 `image_key_order` is always written as a single dotted entry (the isaac-ros
 CLI only reads the *first* list entry and splits it by `.`, silently
 ignoring anything beyond it), e.g. for a project with one vendor layer
-(`zed`) and one package layer (`h264`):
+(`zed`):
 
 ```
-isaac_ros.orx.zed.project.h264
+isaac_ros.orx.zed.project
 ```
 
-A project with neither optional layer gets exactly what earlier versions of
+A project with no optional vendor layer gets exactly what earlier versions of
 this template hand-maintained: `isaac_ros.orx.project`. Adding a layer is
-just dropping the right Dockerfile in the right place and re-running — no
-edits under `scripts/` are ever needed.
+just dropping the right Dockerfile (or symlink) in `config/docker/` and
+re-running — no edits under `scripts/` are ever needed.
 
 ---
 
@@ -368,11 +375,10 @@ Copy this repository structure and change the following files:
 | `config/docker/Dockerfile.project` | apt packages, `COPY --parents src/**/package.xml` |
 | `config/cyclone_profile.xml` | `NetworkInterface name` (match your host NIC) |
 | `config/config.yaml` | ROS node params, if your packages use it |
-| `config/docker/Dockerfile.<key>` (optional) | a vendor/extra layer, e.g. ZED SDK support |
-| `src/<pkg>/docker/Dockerfile.<key>` (optional) | a package-specific layer shipped inside a submodule |
+| `config/docker/Dockerfile.<key>` (optional) | a vendor/extra layer, e.g. ZED SDK support (or a symlink to a Dockerfile shipped inside a submodule under `src/`) |
 
 Nothing under `scripts/` needs to change — that's the point of the split, and it holds
-even for the two optional rows above: both are auto-discovered, not wired in by hand.
+even for the optional row above: it's auto-discovered, not wired in by hand.
 The root wrappers (`run_dev_orx.sh`, `launch_orx.sh`, `build_package_orx.sh`) are fully
 generic and require no changes either.
 

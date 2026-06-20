@@ -9,7 +9,63 @@
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
 
+# set some environment variables to reasonable defaults
+ENV RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+
+ARG CYCLONEDDS_URI
+ENV CYCLONEDDS_URI=${CYCLONEDDS_URI:-/workspaces/isaac_ros-dev/config/cyclone_profile.xml}
+
+ARG ROS_DOMAIN_ID
+ENV ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-1}
+
+# Merge template-level and project-level container-startup scripts into the
+# single directory the base image's workspace-entrypoint.sh scans. Filenames
+# must be unique across both source dirs and follow the NN-name.sh numeric
+# prefix convention (00-49 reserved for scripts/, 50-99 for config/) so the
+# combined, alphabetically-scanned directory has a deterministic order — see
+# @architecture's "Entrypoint additions" section and scripts/lib/common.sh's
+# isaac_infra::check_entrypoint_additions (which enforces this before build).
+COPY scripts/entrypoint_additions/ /usr/local/bin/scripts/entrypoint_additions/
+COPY config/entrypoint_additions/ /usr/local/bin/scripts/entrypoint_additions/
+RUN chmod +x /usr/local/bin/scripts/entrypoint_additions/*.sh 2>/dev/null || true
+
+# Add the BAL-ORX index to rosdep.
+# The rosdep_registry project's Generic Package Registry is public, so every
+# file below is fetchable with no token at all:
+# 1. bal-orx.yaml (the rosdep key -> debian package name mapping) lives in its
+#    own namespace (rosdep-index/main), independent of any one platform, and
+#    is kept up to date automatically by scripts/package_registry.sh publish.
+# 2. The .debs themselves live in a per-platform namespace,
+#    <os_version>-<arch>/main (e.g. noble-amd64 today; a future Jetson/Jetpack
+#    platform would get its own <codename>-arm64 namespace alongside it).
+#    GitLab's Debian registry is disabled for the UZH's GitLab instance, so
+#    this uses apt's flat-repository format instead, pointed at that
+#    namespace's generated Packages/Packages.gz/Release index.
+#    See scripts/package_registry.sh (publish subcommand).
+RUN echo "yaml https://gitlab.uzh.ch/api/v4/projects/14021/packages/generic/rosdep-index/main/bal-orx.yaml" \
+        >> /etc/ros/rosdep/sources.list.d/10-bal-orx.list \
+    && echo "deb [trusted=yes] https://gitlab.uzh.ch/api/v4/projects/14021/packages/generic/noble-amd64/main/ ./" \
+        >> /etc/apt/sources.list.d/bal-orx.list
+
 # rmw_cyclonedds_cpp is required by every project in this template.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ros-jazzy-rmw-cyclonedds-cpp \
     && rm -rf /var/lib/apt/lists/*
+
+# Bake this project's identity into the image as $PROJECT_NAME, so a shell inside
+# the container is always identifiable — useful when several projects' dev
+# containers are running in parallel on the same host. Sourced from
+# config/project.env's PROJECT_NAME so there is a single source of truth;
+COPY config/project.env /tmp/project.env
+RUN . /tmp/project.env \
+    && echo "export PROJECT_NAME=\"${PROJECT_NAME}\"" >> /etc/bash.bashrc \
+    && rm /tmp/project.env
+
+# Pre-install all rosdep dependencies from src/ so colcon build doesn't need a
+# network call. Only package.xml files are copied here — source changes don't
+# bust this cache layer.
+COPY --parents src/**/package.xml /tmp/src
+RUN apt-get update \
+    && rosdep update --rosdistro ${ROS_DISTRO:-jazzy} \
+    && rosdep install --rosdistro ${ROS_DISTRO:-jazzy} --from-paths /tmp/src --ignore-src -y \
+    && rm -rf /tmp/src /var/lib/apt/lists/*

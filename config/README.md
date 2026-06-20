@@ -9,11 +9,13 @@ for a new project. Nothing under `scripts/` should ever need to change — see
 
 ```
 config/
-├── project.env             — project identity: PROJECT_NAME, REGISTRY, LAUNCH_PKG,
+├── project.env              — project identity: PROJECT_NAME, REGISTRY, LAUNCH_PKG,
 │                              LAUNCH_FILE, DEPLOY_TAG
 ├── cyclone_profile.xml      — CycloneDDS network config (network interface, multicast)
 ├── config.yaml              — default ROS node parameter configs
 ├── dockerargs               — extra `docker run` flags for the dev container
+├── entrypoint_additions     — extra `docker run` flags for the dev container
+│   └── ...
 └── docker/
     ├── Dockerfile.project   — REQUIRED: this project's apt packages + rosdep install
     └── Dockerfile.<key>     — OPTIONAL: vendor/extra layers (e.g. Dockerfile.zed),
@@ -56,20 +58,39 @@ config/
   `config/docker/zed/install_zed.sh`, referenced from `Dockerfile.zed` with a
   path relative to `config/docker/`.
 
-## Package-specific layers (not under `config/`)
+  If the Dockerfile you want actually lives inside a package under `src/`
+  (e.g. a git submodule ships its own compression-node Dockerfile), don't
+  point discovery at `src/` — instead symlink it in:
+  `ln -s ../../src/<pkg>/docker/Dockerfile.<key> config/docker/Dockerfile.<key>`.
+  It's then discovered as an ordinary vendor layer above. Since build context
+  is still `config/docker/` itself, any sibling assets that Dockerfile
+  `COPY`s must also be symlinked (or copied) into `config/docker/`.
 
-A ROS package under `src/<pkg>/` (including a git submodule) can ship its
-own `docker/Dockerfile.<key>` to add a layer specific to that package (e.g. a
-compression-node Dockerfile). These are auto-discovered the same way, built
-after `project`, with the package's own directory as build context. The key
-must be globally unique across all packages under `src/`. See `doc/
-ISAAC_ROS_ENV.md`'s "Docker image layer architecture" section for the full
-discovery rules.
+## Project-level entrypoint additions
+
+Scripts here are merged (by `config/docker/Dockerfile.project`) into
+`/usr/local/bin/scripts/entrypoint_additions/` in the dev image, alongside
+any template-level scripts from `scripts/entrypoint_additions/`. The base
+Isaac ROS image's `workspace-entrypoint.sh` scans that merged directory at
+container start: files whose name contains `.user.` are run via
+`gosu ${USERNAME}` (as the container's non-root user), everything else is
+`source`d as root.
+
+Every file must match `NN-name.sh` (e.g. `50-example.sh`,
+`60-my-project.user.sh`), where `NN` is a two-digit numeric prefix in the
+range **50-99**, reserved for this directory. Template-level scripts (in
+`scripts/entrypoint_additions/`) reserve **00-49**. Since both directories
+get merged into one flat directory that's scanned alphabetically, this range
+split guarantees all template scripts run before all project scripts, with
+fully explicit ordering otherwise.
+
+See `doc/ISAAC_ROS_SETUP.doclang.md`'s "Entrypoint additions" section for
+the full design.
 
 ## No edits needed elsewhere
 
-Adding any of the above — even a brand-new vendor or package layer — never
-requires touching `scripts/`. The image layer composition
+Adding any of the above — even a brand-new vendor layer — never requires
+touching `scripts/`. The image layer composition
 (`scripts/.build_image_layers.yaml`, `scripts/.isaac-ros-cli/config.yaml`) is
 regenerated from what's on disk on every `run_dev_orx.sh`/`launch_orx.sh`
 invocation.

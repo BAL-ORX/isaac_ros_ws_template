@@ -1,7 +1,8 @@
 --privileged
+--pid host
+--network host
+--ipc=host
 --volume /run/udev:/run/udev:ro
 -e XAUTHORITY=/tmp/.docker.xauth
 -e DISPLAY
--e RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
--e ROS_DOMAIN_ID=1
 --volume /tmp/.docker.xauth:/tmp/.docker.xauth:rw

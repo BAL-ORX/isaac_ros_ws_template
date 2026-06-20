@@ -21,10 +21,3 @@ FROM ${BASE_IMAGE}
 #     ros-jazzy-my-dep \
 #     && rm -rf /var/lib/apt/lists/*
 
-# Pre-install all rosdep dependencies so colcon build doesn't need a network call.
-# Only package.xml files are copied here — source changes don't bust this cache layer.
-COPY --parents src/**/package.xml /tmp/src
-RUN apt-get update \
-    && rosdep update \
-    && rosdep install --from-paths /tmp/src --ignore-src -y -r \
-    && rm -rf /tmp/src /var/lib/apt/lists/*
