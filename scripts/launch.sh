@@ -59,8 +59,6 @@ WS=/workspaces/isaac_ros-dev
 
 # Source ROS — no-op if workspace-entrypoint already did it, required otherwise
 source "/opt/ros/\${ROS_DISTRO:-jazzy}/setup.bash" 2>/dev/null || true
-# Source the image's pre-built workspace (matches what /etc/bash.bashrc does in interactive shells)
-source "/opt/ros_ws/install/setup.bash" 2>/dev/null || true
 
 if [ ! -f "\${WS}/install/${LAUNCH_PKG}/share/${LAUNCH_PKG}/package.xml" ]; then
     echo "[launch] No colcon build found — building..."
