@@ -34,6 +34,108 @@ isaac_infra::build_docker_args_file() {
     echo "${out}"
 }
 
+# ── ISAAC_ROS_WS: one variable, two irreconcilable meanings ──────────────────
+# The Isaac ROS CLI derives both its config lookups and the container's
+# bind-mount source from $ISAAC_ROS_WS, and the two want different values.
+#
+# Config lookups (all anchored inside the repo, all needing scripts/):
+#   a. isaac_ros_cli/config/loader.py — $ISAAC_ROS_WS/.isaac-ros-cli/config.yaml
+#      (WORKSPACE scope). Sidestepped entirely by this template: the generated
+#      config is written to the USER scope instead — see render_cli_config.
+#   b. isaac_ros_common_config_utils.py — $ISAAC_ROS_WS/../scripts/.build_image_layers.yaml
+#      is the ONLY candidate (this file is byte-identical in CLI 2.3.0 and
+#      2.4.0). It pins $ISAAC_ROS_WS to some child of the workspace root.
+#   c. build_image_layers.py — tries $ISAAC_ROS_WS/../scripts/.isaac_ros_common-config
+#      AND $ISAAC_ROS_WS/scripts/.isaac_ros_common-config, so it is satisfied by
+#      either the workspace root or scripts/. This second candidate is what
+#      makes the launch pass below possible.
+#
+# Mount source (needs the workspace ROOT):
+#   d. commands/activate/docker.py's _get_isaac_ros_ws_from_environment() returns
+#      $ISAAC_ROS_WS in preference to $ISAAC_DIR and passes it to run_dev.py as
+#      --isaac-dir, which becomes `-v {isaac_dir}:/workspaces/isaac_ros-dev`.
+#      --isaac-dir also outranks $ISAAC_DIR in run_dev.py's get_isaac_dir(), so
+#      exporting ISAAC_DIR has no effect whatsoever on CLI 2.4.0+.
+#
+# CLI 2.3.0 preferred $ISAAC_DIR in (d), which is why a single
+# ISAAC_ROS_WS=WORKSPACE/scripts used to satisfy everything. 2.4.0 inverted that
+# preference, so scripts/ — not the workspace root — gets mounted at
+# /workspaces/isaac_ros-dev: no src/, no config/, colcon builds nothing, and the
+# image's baked-in /workspaces/isaac_ros-dev/config/... paths dangle.
+#
+# (b) and (d) are mutually exclusive, so the two phases are split into two
+# separate `isaac-ros activate` invocations with different ISAAC_ROS_WS values.
+# Both stay on the CLI's public flag surface — no reaching into isaac_ros_cli's
+# Python modules, no calling run_dev.py directly:
+#
+#   phase   entry point                            ISAAC_ROS_WS   needs
+#   build   isaac-ros activate --build-only        <root>/scripts b, c, (a via USER)
+#   launch  isaac-ros activate --start-only        <root>         c, d, (a via USER)
+#
+# In the launch pass (b) misses and silently falls back to the CLI's own
+# /etc/isaac-ros-cli/.build_image_layers.yaml. That is harmless, and deliberately
+# so: run_dev.py only reads two things out of that file, and neither can differ
+# for us. `image_key_order` feeds get_build_order(), whose output is then
+# discarded because --use-cached-build-image replaces the computed image name
+# with $CACHED outright; and `cache_from_registry_names` is
+# nvcr.io/nvidia/isaac/ros in the stock file, identical to CACHE_FROM_REGISTRY_NAMES
+# below. What the launch pass does still genuinely need is (c): run_dev.py's
+# resolve_target_image() calls get_image_name(..., include_hash=True) BEFORE it
+# honours --use-cached-build-image, and that exits 1 if the layer Dockerfiles
+# cannot be resolved. They resolve because .isaac_ros_common-config is found via
+# candidate (c2), and because build_image_layers.py anchors relative
+# docker_search_dirs to that file's own directory — NOT to the process cwd, and
+# not to --isaac-dir.
+#
+# Minimum CLI version: 2.4.0 (--build-only/--start-only).
+ISAAC_CLI_MIN_VERSION="2.4.0"
+
+# Fail early and legibly if the installed CLI predates --build-only/--start-only,
+# rather than letting click report an unhelpful "no such option".
+isaac_infra::require_cli_version() {
+    local have
+    have="$(dpkg-query -W -f='${Version}' isaac-ros-cli 2>/dev/null)" || return 0
+    [[ -n "${have}" ]] || return 0
+    dpkg --compare-versions "${have}" ge "${ISAAC_CLI_MIN_VERSION}" && return 0
+    echo "[isaac-infra] ERROR: isaac-ros-cli ${have} is too old for this template." >&2
+    echo "[isaac-infra] Need >= ${ISAAC_CLI_MIN_VERSION} for 'isaac-ros activate --build-only/--start-only'." >&2
+    exit 1
+}
+
+# Docker container name for this project's dev container. Derived, never stored
+# as a literal — this is the single source of truth, used both to render the CLI
+# config and to look the container up from launch.sh.
+isaac_infra::container_name() {
+    echo "${PROJECT_NAME}_dev_container"
+}
+
+# Phase 1 — build/pull the image, WITHOUT starting a container. --build-only is
+# what lets every caller fall through to isaac_infra::activate_start afterwards
+# instead of letting `activate` double as the launch. Extra args are forwarded.
+#
+# MUST NOT be combined with --use-cached-build-image: run_dev.py's
+# ensure_image_available() returns immediately in that case, so the build would
+# silently no-op and leave $CACHED pointing at a stale image.
+isaac_infra::activate_build() {
+    ISAAC_ROS_WS="${WORKSPACE}/scripts" \
+        isaac-ros activate --build-only "$@"
+}
+
+# Phase 2 — start (or attach to) the container, with the workspace ROOT mounted.
+# Requires the image to exist locally already; callers stamp $CACHED via
+# isaac_infra::stamp_global_cache and pass --use-cached-build-image first.
+# $1 may be `--exec` to replace the current process (interactive use).
+isaac_infra::activate_start() {
+    local use_exec=false
+    [[ "${1:-}" == "--exec" ]] && { use_exec=true; shift; }
+
+    if [[ "${use_exec}" == true ]]; then
+        exec env ISAAC_ROS_WS="${WORKSPACE}" isaac-ros activate --start-only "$@"
+    else
+        ISAAC_ROS_WS="${WORKSPACE}" isaac-ros activate --start-only "$@"
+    fi
+}
+
 # Build an isolated $HOME for the `isaac-ros activate` subprocess only.
 # The installed isaac-ros-cli (run_dev.py's get_docker_args()) unconditionally
 # bind-mounts $HOME/.bashrc, .bash_profile, .profile, .dircolors (whichever
@@ -182,17 +284,32 @@ isaac_infra::check_entrypoint_additions() {
     done
 }
 
-# Generate scripts/.isaac-ros-cli/config.yaml from PROJECT_NAME and the
-# discovered IMAGE_KEY_ORDER (call isaac_infra::discover_image_keys first).
-# This file's path is CLI-mandated, but its content is fully derivable, so it
-# is a build artifact (gitignored), regenerated idempotently on every
-# invocation — never hand-edited.
+# Generate the CLI's config.yaml (container_name + image keys) from PROJECT_NAME
+# and the discovered IMAGE_KEY_ORDER (call isaac_infra::discover_image_keys
+# first). Content is fully derivable, so this is a build artifact (gitignored),
+# regenerated idempotently on every invocation — never hand-edited.
+#
+# It is written to the CLI's USER config scope inside this project's isolated
+# $HOME (isaac_infra::isolated_home), NOT to the WORKSPACE scope
+# ($ISAAC_ROS_WS/.isaac-ros-cli/config.yaml). config/loader.py resolves the USER
+# scope from $HOME, which this template already controls per project, so the
+# generated config is found identically in both the build and launch passes
+# regardless of what ISAAC_ROS_WS is set to — see the ISAAC_ROS_WS block above.
+# Precedence is READ_ONLY < SYSTEM < USER < WORKSPACE; nothing writes the
+# WORKSPACE scope any more, so USER always wins over the stock defaults.
+#
+# Emitted keys must exist in the CLI's config schema: as of 2.4.0 config.yaml is
+# validated by pydantic with extra=forbid (config/validator.py), so an unknown
+# or misspelled key is now a hard error rather than being ignored. `version` is
+# optional in an overlay and comes from the stock read-only config.
 isaac_infra::render_cli_config() {
-    mkdir -p "${WORKSPACE}/scripts/.isaac-ros-cli"
+    local cfg_dir
+    cfg_dir="$(isaac_infra::isolated_home)/.config/isaac-ros-cli"
+    mkdir -p "${cfg_dir}"
     {
         echo "docker:"
         echo "  run:"
-        echo "    container_name: ${PROJECT_NAME}_dev_container"
+        echo "    container_name: $(isaac_infra::container_name)"
         echo "  image:"
         echo "    additional_image_keys:"
         local key
@@ -200,7 +317,14 @@ isaac_infra::render_cli_config() {
             [[ "${key}" == "isaac_ros" ]] && continue
             echo "      - ${key}"
         done
-    } > "${WORKSPACE}/scripts/.isaac-ros-cli/config.yaml"
+    } > "${cfg_dir}/config.yaml"
+
+    # Drop the pre-0.3.0 WORKSPACE-scope copy if it is still lying around: the
+    # build pass sets ISAAC_ROS_WS=WORKSPACE/scripts, so a stale file there would
+    # outrank the USER-scope one generated above and silently reinstate an old
+    # container name or image key set.
+    rm -f "${WORKSPACE}/scripts/.isaac-ros-cli/config.yaml"
+    rmdir "${WORKSPACE}/scripts/.isaac-ros-cli" 2>/dev/null || true
 }
 
 # Registries isaac-ros-cli's build_image_layers.py may use as a per-layer
@@ -230,7 +354,7 @@ isaac_infra::render_common_config() {
 
 # Generate scripts/.build_image_layers.yaml from the discovered
 # IMAGE_KEY_ORDER/IMAGE_CONTEXT_OVERRIDES (call isaac_infra::discover_image_keys
-# first). Like scripts/.isaac-ros-cli/config.yaml, this is now a build
+# first). Like the generated CLI config, this is now a build
 # artifact (gitignored), never hand-edited — see doc constraints C13/C16.
 isaac_infra::render_build_image_layers() {
     local order_str

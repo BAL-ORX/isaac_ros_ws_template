@@ -23,6 +23,7 @@ source "${WORKSPACE}/scripts/lib/common.sh"
 # Project-specific values (PROJECT_NAME, REGISTRY, LAUNCH_PKG, LAUNCH_FILE, DEPLOY_TAG)
 source "${WORKSPACE}/config/project.env"
 
+isaac_infra::require_cli_version
 isaac_infra::set_image_vars
 isaac_infra::discover_image_keys
 isaac_infra::check_entrypoint_additions
@@ -32,9 +33,10 @@ isaac_infra::render_build_image_layers
 
 # ── Docker args ───────────────────────────────────────────────────────────────
 # The Isaac ROS CLI reads dockerargs from $ISAAC_ROS_WS/scripts/.isaac_ros_dev-dockerargs,
-# but run_dev.py and isaac_ros_common_config_utils.py disagree on what ISAAC_ROS_WS means
-# (workspace root vs scripts/ dir). We work around this by reading config/dockerargs
-# ourselves and injecting all flags via DOCKER_ARGS_FILE, which is always reliably read.
+# which is one of several mutually inconsistent readings of $ISAAC_ROS_WS in the CLI
+# (see the ISAAC_ROS_WS comment block in lib/common.sh). We sidestep that by reading
+# config/dockerargs ourselves and injecting all flags via DOCKER_ARGS_FILE, which is
+# always reliably read.
 export DOCKER_ARGS_FILE="$(isaac_infra::build_docker_args_file)"
 
 isaac_infra::setup_xauth
@@ -58,15 +60,15 @@ export HOME="$(isaac_infra::isolated_home)"
 #   3. Pull from registry   → pull DEV_IMAGE, tag as CACHED_LOCAL.
 #   4. Pull failed          → fall back to a local build (same as --rebuild).
 #
-# NB: `isaac-ros activate --build-local` doesn't just build — it's the
-# `activate` command, so it also launches the container for this run. Whenever
-# that path is taken, skip the final launch below to avoid activating twice.
-ALREADY_ACTIVATED=false
+# NB: `--build-only` (via isaac_infra::activate_build) keeps `activate` from also
+# launching a container, so every path below falls through to the single launch
+# at the end of this script. That separation is mandatory, not cosmetic: the
+# build and launch passes need different ISAAC_ROS_WS values — see the
+# ISAAC_ROS_WS comment block in lib/common.sh.
 if [[ "${1:-}" == "--rebuild" ]]; then
     shift
-    echo "[run_dev] --rebuild: building image locally via isaac-ros activate..."
-    ISAAC_DIR="${WORKSPACE}" ISAAC_ROS_WS="${WORKSPACE}/scripts" \
-        isaac-ros activate --build-local "$@"
+    echo "[run_dev] --rebuild: building image locally (build pass, no container)..."
+    isaac_infra::activate_build --build-local "$@"
     docker tag "${CACHED}" "${CACHED_LOCAL}"
     docker tag "${CACHED}" "${DEV_IMAGE}"
     _new_id=$(docker inspect --format '{{.Id}}' "${CACHED}")
@@ -79,23 +81,16 @@ if [[ "${1:-}" == "--rebuild" ]]; then
         --format '{{.Repository}}:{{.Tag}} {{.ID}}' \
         | grep -E 'nvcr\.io/nvidia/isaac/ros[:/]')
     unset _new_id _tag _id
-    ALREADY_ACTIVATED=true
 elif ! docker image inspect "${CACHED_LOCAL}" &>/dev/null; then
     echo "[run_dev] No local image found, pulling ${DEV_IMAGE}..."
     if docker pull "${DEV_IMAGE}"; then
         docker tag "${DEV_IMAGE}" "${CACHED_LOCAL}"
     else
-        echo "[run_dev] Pull failed — building locally via isaac-ros activate..."
-        ISAAC_DIR="${WORKSPACE}" ISAAC_ROS_WS="${WORKSPACE}/scripts" \
-            isaac-ros activate --build-local "$@"
+        echo "[run_dev] Pull failed — building locally (build pass, no container)..."
+        isaac_infra::activate_build --build-local "$@"
         docker tag "${CACHED}" "${CACHED_LOCAL}"
         docker tag "${CACHED}" "${DEV_IMAGE}"
-        ALREADY_ACTIVATED=true
     fi
-fi
-
-if [[ "${ALREADY_ACTIVATED}" == true ]]; then
-    exit 0
 fi
 
 # ── Project consistency guard ────────────────────────────────────────────────
@@ -108,12 +103,9 @@ isaac_infra::consistency_guard
 # multiple projects start simultaneously.
 isaac_infra::stamp_global_cache
 
-# ── Launch via isaac-ros activate ────────────────────────────────────────────
-# ISAAC_DIR      → workspace root, mounted at /workspaces/isaac_ros-dev
-# ISAAC_ROS_WS   → points at scripts/ so the CLI discovers:
-#                    scripts/.isaac_ros_common-config  (Dockerfile search dirs)
-#                    scripts/.isaac_ros_dev-dockerargs (extra docker run flags)
-export ISAAC_DIR="${WORKSPACE}"
-export ISAAC_ROS_WS="${WORKSPACE}/scripts"
-
-exec isaac-ros activate --use-cached-build-image "$@"
+# ── Launch (phase 2) ─────────────────────────────────────────────────────────
+# isaac_infra::activate_start runs `isaac-ros activate --start-only` with
+# ISAAC_ROS_WS pointed at the workspace ROOT, which is what the CLI turns into
+# the /workspaces/isaac_ros-dev bind mount. Do not export ISAAC_DIR here — CLI
+# 2.4.0+ ignores it entirely. See the ISAAC_ROS_WS block in lib/common.sh.
+isaac_infra::activate_start --exec --use-cached-build-image "$@"

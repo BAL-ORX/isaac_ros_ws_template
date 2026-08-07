@@ -51,7 +51,7 @@ Separating the image (slow to build, rarely changes) from the workspace
 (fast to edit, changes constantly) is the core design principle — and within
 the image, separating the generic infra layer from the project-specific layer
 is what keeps `scripts/.build_image_layers.yaml` and
-`scripts/.isaac-ros-cli/config.yaml` project-independent (the latter is fully
+the generated CLI config project-independent (the latter is fully
 generated, never hand-edited at all — see @architecture).
 
 ## Runtime identity of this specific project
@@ -91,7 +91,7 @@ project, all of these change — but only in `config/project.env`, never in
 | `DEV_IMAGE` | Registry image: `${REGISTRY}/${PROJECT_NAME}:dev`. |
 | `DEPLOY_IMAGE` | Registry image: `${REGISTRY}/${PROJECT_NAME}:${DEPLOY_TAG}`. Standalone, runnable with no repo present. |
 | `CYCLONEDDS_PROFILE` | Optional host environment variable. If set, its value must be an absolute path to an external CycloneDDS XML config that will be mounted into the container. |
-| entrypoint addition | A `NN-name.sh` script in `scripts/entrypoint_additions/` (prefixes `00`-`49`) or `config/entrypoint_additions/` (prefixes `50`-`99`), merged by `config/docker/Dockerfile.project` into `/usr/local/bin/scripts/entrypoint_additions/` for the base image's `workspace-entrypoint.sh` to run at container start. See @architecture's "Entrypoint additions". |
+| entrypoint addition | A `NN-name.sh` script in `scripts/entrypoint_additions/` (prefixes `00`-`49`) or `config/entrypoint_additions/` (prefixes `50`-`99`), merged by `scripts/docker/Dockerfile.orx` into `/usr/local/bin/scripts/entrypoint_additions/` for the base image's `workspace-entrypoint.sh` to run at container start. See @architecture's "Entrypoint additions". |
 
 
 # @architecture
@@ -132,10 +132,15 @@ WORKSPACE/
     │                                     the installed CLI does not glob-expand this array)
     ├── .isaac_ros_dev-dockerargs       — DOES NOT EXIST in this template (see Docker args section)
     ├── .isaac-home/                    — GENERATED on every invocation, gitignored
-    │                                     (isolated $HOME for `isaac-ros activate` —
-    │                                     see "Host $HOME isolation" section)
-    ├── .isaac-ros-cli/
-    │   └── config.yaml                — GENERATED on every invocation, gitignored
+    │   │                                 (isolated $HOME for `isaac-ros activate` —
+    │   │                                 see "Host $HOME isolation" section)
+    │   └── .config/isaac-ros-cli/
+    │       └── config.yaml            — GENERATED on every invocation, gitignored
+    │                                     (the CLI's USER-scope config: container
+    │                                     name + additional_image_keys. Lives here,
+    │                                     not in scripts/.isaac-ros-cli/, so it is
+    │                                     found in both activate passes — see
+    │                                     "ISAAC_ROS_WS overloading")
     ├── .build_image_layers.yaml       — GENERATED on every invocation, gitignored
     │                                     (image_key_order, build contexts — see
     │                                     @architecture's "Layer discovery" section)
@@ -146,8 +151,7 @@ WORKSPACE/
     │                                     (NN-name.sh, prefixes 00-49 — see "Entrypoint additions")
     └── docker/
         ├── Dockerfile.orx             — generic infra packages, fixed
-        ├── Dockerfile.deploy          — standalone deploy image recipe
-        └── entrypoint.sh              — deploy image entrypoint
+        └── Dockerfile.deploy          — standalone deploy image recipe
 ```
 
 ## Baked project identity
@@ -173,14 +177,14 @@ places, mirroring the `scripts/`-vs-`config/` split used everywhere else:
 - `config/entrypoint_additions/` — project-level, hand-edited per project
   (like `Dockerfile.project`). Reserves numeric filename prefixes `50`-`99`.
 
-`config/docker/Dockerfile.project` `COPY`s both directories into
-`/usr/local/bin/scripts/entrypoint_additions/` in the image (chosen over
-`Dockerfile.orx` for the same reason as the `$PROJECT` bake above — reading
-`config/entrypoint_additions/`'s project-specific content belongs in the
-project layer, not the generic infra layer). Since the base image's loop
-scans that merged directory alphabetically with no notion of "which source
-directory a file came from," determinism is enforced entirely by naming
-convention and a pre-build check, not by the merge itself:
+`scripts/docker/Dockerfile.orx` `COPY`s both directories into
+`/usr/local/bin/scripts/entrypoint_additions/` in the image — the same layer
+that already reads `config/project.env` for the `PROJECT_NAME` bake above,
+and one of only two Dockerfiles allowed to `COPY` repo files at all (C8).
+Since the base image's loop scans that merged directory alphabetically with
+no notion of "which source directory a file came from," determinism is
+enforced entirely by naming convention and a pre-build check, not by the
+merge itself:
 
 - every file must match `NN-name.sh` (two-digit numeric prefix).
 - `scripts/entrypoint_additions/` files must use `00`-`49`,
@@ -192,17 +196,18 @@ convention and a pre-build check, not by the merge itself:
   first, which would otherwise make the outcome depend on `COPY` order).
 
 `scripts/lib/common.sh`'s `isaac_infra::check_entrypoint_additions` enforces
-all three rules, aborting loudly on any violation (same style as the
-package-key collision check for C17), and is called identically from
-`scripts/run_dev.sh` and `scripts/launch.sh` alongside the existing
-`isaac_infra::discover_image_keys` call — see constraints C20-C22.
+all three rules, aborting loudly on any violation, and is called identically
+from `scripts/run_dev.sh` and `scripts/launch.sh` alongside the existing
+`isaac_infra::discover_image_keys` call — see constraints C21-C23.
 
-**Scope:** this only applies to the interactive dev container, entered via
-`isaac-ros activate`'s `--entrypoint /usr/local/bin/scripts/workspace-entrypoint.sh`
-(verified by reading `/usr/lib/isaac-ros-cli/run_dev.py`). The standalone
-deploy image (`scripts/docker/Dockerfile.deploy`) has its own self-contained
-`scripts/docker/entrypoint.sh` and never invokes `workspace-entrypoint.sh`,
-so entrypoint additions do not run there — this is intentional, not a gap.
+**Scope:** additions run in **both** the interactive dev container and the
+standalone deploy image. The dev container reaches them via `isaac-ros
+activate`'s `--entrypoint /usr/local/bin/scripts/workspace-entrypoint.sh`
+(verified by reading `/usr/lib/isaac-ros-cli/run_dev.py`). The deploy image
+reaches them because it is built `FROM` the `:dev` image — which already has
+them baked in by `scripts/docker/Dockerfile.orx` — and names that same
+`workspace-entrypoint.sh` as its own `ENTRYPOINT`. An addition must therefore
+be safe to run headless and unprivileged, not just in an interactive shell.
 
 ## Two separate CLI config systems
 
@@ -213,8 +218,15 @@ touch them."
 
 | File | Loader | Purpose | Key field |
 |------|--------|---------|-----------|
-| `scripts/.isaac-ros-cli/config.yaml` | `config_loader.py` | Runtime: which keys to include in image name | `additional_image_keys` (generated — see "Layer discovery" below) |
+| `scripts/.isaac-home/.config/isaac-ros-cli/config.yaml` | `config/loader.py` (USER scope, resolved from `$HOME`) | Runtime: container name + which keys to include in image name | `additional_image_keys` (generated — see "Layer discovery" below) |
 | `scripts/.build_image_layers.yaml` | `build_image_layers.py` | Build-time: layer build sequence | `image_key_order` (generated, single dotted entry) |
+
+The CLI config lives in the USER scope rather than the WORKSPACE scope
+(`$ISAAC_ROS_WS/.isaac-ros-cli/config.yaml`) so that it resolves identically in
+both activate passes — see "`ISAAC_ROS_WS` overloading". As of CLI 2.4.0 that
+file is schema-validated by pydantic with `extra=forbid`
+(`isaac_ros_cli/config/validator.py`), so an unknown or misspelled key is now a
+hard error rather than being silently ignored.
 
 **Verified CLI behaviour (read from `/usr/lib/isaac-ros-cli/build_image_layers.py`):**
 `Config.load()` parses `image_key_order` as
@@ -271,7 +283,7 @@ Because `config/docker/` is one flat directory, two packages can't collide
 on a key without the filesystem itself refusing the second symlink — no
 separate collision check is needed.
 
-**Removed in `TEMPLATE_VERSION` 1.0.0 — direct `src/*/docker/` discovery.**
+**Removed in `TEMPLATE_VERSION` 0.2.0 — direct `src/*/docker/` discovery.**
 Earlier template versions additionally auto-discovered
 `src/*/docker/Dockerfile.<key>` directly (no symlink required), built after
 `project` with the package's own directory as build context. This was
@@ -289,7 +301,8 @@ needs hand-editing.
 
 ## Why all three CLI config files are generated, not committed
 
-`scripts/.isaac-ros-cli/config.yaml`, `scripts/.build_image_layers.yaml`, and
+`scripts/.isaac-home/.config/isaac-ros-cli/config.yaml`,
+`scripts/.build_image_layers.yaml`, and
 `scripts/.isaac_ros_common-config` are all fully derivable from what's on
 disk (project name plus discovered layer keys). Rather than hand-edit
 near-static files, `scripts/lib/common.sh`'s `isaac_infra::render_cli_config`,
@@ -315,20 +328,23 @@ Position 3 — $ISAAC_ROS_WS/scripts/.isaac_ros_dev-dockerargs  OR
              /etc/isaac-ros-cli/.isaac_ros_dev-dockerargs     (fallback)
 ```
 
-**Known CLI bug:** two modules in the CLI interpret `ISAAC_ROS_WS` differently:
+**Known CLI bug:** the CLI's modules interpret `ISAAC_ROS_WS` inconsistently —
+see "`ISAAC_ROS_WS` overloading" below for the full picture, including the
+bind-mount consequence, which is the serious one. For dockerargs specifically:
 
 | Module | Expects `ISAAC_ROS_WS` to be | Constructs path |
 |--------|------------------------------|-----------------|
 | `run_dev.py` (dockerargs) | workspace root | `$ISAAC_ROS_WS/scripts/.isaac_ros_dev-dockerargs` |
 | `isaac_ros_common_config_utils.py` (build config) | scripts dir | `$ISAAC_ROS_WS/../scripts/.build_image_layers.yaml` |
 
-These expectations are mutually exclusive. We set `ISAAC_ROS_WS="${WORKSPACE}/scripts"`
-to satisfy the build config loader (this is also the literal, hardcoded
-directory name both modules eventually resolve to for the build-config path —
-it cannot be renamed). As a side effect, `run_dev.py` constructs
-`${WORKSPACE}/scripts/scripts/.isaac_ros_dev-dockerargs` (double `scripts/`),
-which does not exist, so it falls back to `/etc/isaac-ros-cli/.isaac_ros_dev-dockerargs`
-(which only mounts user home directories — not our env vars).
+In the build pass `ISAAC_ROS_WS="${WORKSPACE}/scripts"`, so `run_dev.py`
+constructs `${WORKSPACE}/scripts/scripts/.isaac_ros_dev-dockerargs` (double
+`scripts/`), which does not exist. In the launch pass `ISAAC_ROS_WS="${WORKSPACE}"`,
+so it constructs `${WORKSPACE}/scripts/.isaac_ros_dev-dockerargs` — a path this
+template deliberately does not maintain (C11). Either way it falls back to
+`/etc/isaac-ros-cli/.isaac_ros_dev-dockerargs` (which only mounts user home
+directories — not our env vars), so the `$DOCKER_ARGS_FILE` workaround below is
+what actually carries our flags in both passes.
 
 **Workaround:** this template doesn't maintain a `scripts/.isaac_ros_dev-dockerargs`
 file at all. `scripts/run_dev.sh` and `scripts/launch.sh` read `config/dockerargs`
@@ -343,6 +359,94 @@ DOCKER_ARGS_FILE temp file (position 1) contains:
   2. -e CYCLONEDDS_URI=…  (resolved from CYCLONEDDS_PROFILE or config/cyclone_profile.xml)
   [launch.sh only: --detach prepended at the top]
 ```
+
+## `ISAAC_ROS_WS` overloading — the two-pass activate split
+
+**Verified CLI behaviour (read from isaac-ros-cli 2.4.0's own sources, and
+re-executed offline against them — not speculation).** `ISAAC_ROS_WS` is the
+only lever the CLI gives us, and it drives both the config lookups and the
+container's bind-mount source. `ISAAC_DIR` is **not** a second lever:
+`commands/activate/docker.py`'s `_get_isaac_ros_ws_from_environment()` returns
+`$ISAAC_ROS_WS` in preference to `$ISAAC_DIR` and passes it to `run_dev.py` as
+`--isaac-dir`, which in turn outranks `$ISAAC_DIR` in `run_dev.py`'s
+`get_isaac_dir()`. Exporting `ISAAC_DIR` has no effect at all on 2.4.0+.
+
+| Consumer | Path/use it derives | Needs `ISAAC_ROS_WS` to be |
+|----------|--------------------|----------------------------|
+| `config/loader.py` | `$ISAAC_ROS_WS/.isaac-ros-cli/config.yaml` (WORKSPACE scope) | *n/a — sidestepped, see below* |
+| `isaac_ros_common_config_utils.py` | `$ISAAC_ROS_WS/../scripts/.build_image_layers.yaml` — its **only** candidate | `scripts/` |
+| `build_image_layers.py` | `$ISAAC_ROS_WS/../scripts/.isaac_ros_common-config` **or** `$ISAAC_ROS_WS/scripts/.isaac_ros_common-config` | either |
+| `run_dev.py` (mount) | `-v $ISAAC_ROS_WS:/workspaces/isaac_ros-dev` | **workspace root** |
+
+CLI 2.3.0 preferred `$ISAAC_DIR` for the mount, so a single
+`ISAAC_ROS_WS=WORKSPACE/scripts` satisfied everything. 2.4.0 inverted that
+preference. Getting the last row wrong is not subtle: with `scripts/` mounted,
+the container sees no `src/` and no `config/`, so `colcon build --base-paths src/`
+builds nothing, the image's baked-in
+`CYCLONEDDS_URI=/workspaces/isaac_ros-dev/config/cyclone_profile.xml` dangles,
+and `launch.sh`'s `${WS}/scripts/build_package.sh` resolves to a doubled
+`scripts/scripts/`. Every miss in the table is otherwise **silent**: a missed
+`config.yaml` falls back to the stock `/usr/share/isaac-ros-cli/config.yaml`
+(generic `isaac_ros_dev_container` name, no `orx`/`project` layers), a missed
+`.build_image_layers.yaml` to `/etc/isaac-ros-cli/.build_image_layers.yaml`.
+
+Rows 2 and 4 are mutually exclusive, so the work is split into **two separate
+`isaac-ros activate` invocations** with different `ISAAC_ROS_WS` values. Both
+stay entirely on the CLI's public flag surface — no importing `isaac_ros_cli`
+Python modules, no invoking `/usr/lib/isaac-ros-cli/run_dev.py` directly:
+
+| Pass | Helper (`scripts/lib/common.sh`) | Entry point | `ISAAC_ROS_WS` |
+|------|----------------------------------|-------------|----------------|
+| build | `isaac_infra::activate_build` | `isaac-ros activate --build-only` | `WORKSPACE/scripts` |
+| launch | `isaac_infra::activate_start` | `isaac-ros activate --start-only` | `WORKSPACE` |
+
+`--build-only`/`--start-only` (CLI 2.4.0+, hence
+`isaac_infra::require_cli_version`) are what keep `activate` from doubling as
+the launch, so every path through `scripts/run_dev.sh` falls through to a single
+`activate_start` at the end.
+
+Three things make the launch pass safe despite `ISAAC_ROS_WS` no longer pointing
+at `scripts/`:
+
+- **`config.yaml` is moved off the WORKSPACE scope entirely.**
+  `isaac_infra::render_cli_config` writes it to the CLI's **USER** scope inside
+  this project's isolated `$HOME`
+  (`scripts/.isaac-home/.config/isaac-ros-cli/config.yaml`), which
+  `config/loader.py` resolves from `$HOME` — a path this template already
+  controls per project. Container name and image keys therefore resolve
+  identically in both passes, independent of `ISAAC_ROS_WS`. Precedence is
+  `READ_ONLY < SYSTEM < USER < WORKSPACE`, and nothing writes the WORKSPACE
+  scope any more, so USER always wins over the stock defaults.
+- **The `.build_image_layers.yaml` miss is harmless, verifiably.** `run_dev.py`
+  reads exactly two things from it, and neither can differ for us:
+  `image_key_order` feeds `get_build_order()`, whose output is discarded because
+  `--use-cached-build-image` replaces the computed image name with `CACHED`
+  outright; and `cache_from_registry_names` is `nvcr.io/nvidia/isaac/ros` in the
+  stock file, identical to `CACHE_FROM_REGISTRY_NAMES`.
+- **`.isaac_ros_common-config` is still found**, via the second candidate
+  (`$ISAAC_ROS_WS/scripts/…`). This one genuinely matters: `resolve_target_image()`
+  calls `get_image_name(..., include_hash=True)` **before** it honours
+  `--use-cached-build-image`, and that `exit(1)`s if the layer Dockerfiles can't
+  be resolved. They resolve because `build_image_layers.py` anchors relative
+  `docker_search_dirs` to that file's own directory —
+  `os.path.dirname(os.path.abspath(common_config_file))` — **not** to the process
+  cwd and **not** to `--isaac-dir`. (`build_image_layers` is imported and called
+  in-process by `run_dev.py`; it is not a subprocess and no `cwd=` is ever passed.
+  Any claim that the build pass needs a particular cwd is incorrect.)
+
+Both passes were executed offline against the extracted 2.4.0 modules and
+produce identical `env_list`, identical `docker_search_dirs`, identical
+Dockerfile resolution, and the identical image hash.
+
+**Two `--build-only` hazards**, encoded as C10b/C10c:
+- `--build-only` MUST NOT be combined with `--use-cached-build-image` —
+  `ensure_image_available()` returns immediately in that case, so the build
+  silently no-ops and leaves `CACHED` pointing at a stale image.
+- `--mode start` resolves the target image *before* attaching, whereas the old
+  `--mode run` attached first. Attaching to an already-running container
+  therefore now also runs `check_docker_logins(..., fail_on_anon=True)`, so a
+  machine with no working `nvcr.io` login fails where it previously attached.
+  `scripts/launch.sh` is unaffected (it does its own `docker ps` check first).
 
 ## Host `$HOME` isolation — CLI bashrc/dotfile leak workaround
 
@@ -478,7 +582,7 @@ never referenced from `scripts/.build_image_layers.yaml` or
 | Baked config | `config/cyclone_profile.xml`, `config/config.yaml` are `COPY`-ed in at fixed in-image paths. |
 | Baked-but-overridable | `LAUNCH_PKG`, `LAUNCH_FILE` — both `ARG` (build-time default from `config/project.env`) and `ENV` (so `docker run -e LAUNCH_FILE=...` overrides at runtime). |
 | Baked, not overridable via image rebuild needed | `RMW_IMPLEMENTATION=rmw_cyclonedds_cpp`, `ROS_DOMAIN_ID=1`, `CYCLONEDDS_URI` (all plain `ENV`, still overridable via `docker run -e`). |
-| Entrypoint | `scripts/docker/entrypoint.sh` — sources ROS + `install/setup.bash`, execs `ros2 launch "${LAUNCH_PKG}" "${LAUNCH_FILE}" "$@"`. |
+| Entrypoint | The base image's `/usr/local/bin/scripts/workspace-entrypoint.sh`, inherited from `:dev`. The `CMD` sources `install/setup.bash` and execs `ros2 launch ${LAUNCH_PKG} ${LAUNCH_FILE}`. |
 | Runtime flags NOT baked in | `--privileged`, the udev volume mount — these are `docker run` flags, can't be image properties. Documented as required flags for the consumer. |
 
 
@@ -493,7 +597,10 @@ never referenced from `scripts/.build_image_layers.yaml` or
 ### What happens (in order)
 
 1. Sources `config/project.env` to get `REGISTRY` and `PROJECT_NAME`.
-2. Calls `isaac_infra::render_cli_config` to regenerate `scripts/.isaac-ros-cli/config.yaml`.
+2. Calls `isaac_infra::render_cli_config` to regenerate the CLI's USER-scope
+   `scripts/.isaac-home/.config/isaac-ros-cli/config.yaml` (and delete any
+   pre-0.3.0 `scripts/.isaac-ros-cli/config.yaml`, which would otherwise outrank
+   it during the build pass).
 3. Builds a temp `$DOCKER_ARGS_FILE` via `isaac_infra::build_docker_args_file`:
    - Reads `config/dockerargs` (strips comments/blanks) and appends all lines.
    - Appends `-e CYCLONEDDS_URI=...` (resolved from `CYCLONEDDS_PROFILE` or `config/cyclone_profile.xml`).
@@ -502,9 +609,10 @@ never referenced from `scripts/.build_image_layers.yaml` or
    - If not found → attempt `docker pull ${REGISTRY}/${PROJECT_NAME}:dev`.
      - If pull succeeds → `docker tag` it as `CACHED_LOCAL` → skip to step 6.
      - If pull fails → build locally (step 5 `--rebuild` path).
-5. `--rebuild` flag or pull failure: runs
-   `isaac-ros activate --build-local` with `ISAAC_DIR=WORKSPACE` and
-   `ISAAC_ROS_WS=WORKSPACE/scripts`. Tags result as both `CACHED_LOCAL` and
+5. `--rebuild` flag or pull failure: runs `isaac_infra::activate_build
+   --build-local` (i.e. `isaac-ros activate --build-only --build-local` with
+   `ISAAC_ROS_WS=WORKSPACE/scripts`) — builds *without* starting a container,
+   then falls through to step 6. Tags result as both `CACHED_LOCAL` and
    `DEV_IMAGE`. Then runs GC: removes all
    `nvcr.io/nvidia/isaac/ros[:/]*-amd64*` images whose ID no longer
    matches the freshly built cache (stale rebuilds).
@@ -513,9 +621,12 @@ never referenced from `scripts/.build_image_layers.yaml` or
    repoints `CACHED_LOCAL` to `DEV_IMAGE` — instant, no network.
 7. Stamps the global tag (`isaac_infra::stamp_global_cache`) — the only moment
    the global tag is written, minimising the race window.
-8. Runs `isaac-ros activate --use-cached-build-image` with
+8. Runs `isaac_infra::activate_start --exec --use-cached-build-image` (i.e.
+   `isaac-ros activate --start-only` with `ISAAC_ROS_WS=WORKSPACE`) with
    `DOCKER_ARGS_FILE` set → drops user into container shell at
-   `/workspaces/isaac_ros-dev`.
+   `/workspaces/isaac_ros-dev`, which is the **workspace root** bind-mounted.
+   See "`ISAAC_ROS_WS` overloading" for why this pass needs a different
+   `ISAAC_ROS_WS` than step 5.
 
 ## Operation: build the ROS 2 package
 
@@ -663,18 +774,18 @@ DEPLOY_TAG="<DEPLOY_TAG>"
 2. Map each to a `ros-jazzy-*` apt package where available.
 3. Do NOT install `ros-jazzy-rmw-cyclonedds-cpp` here — it's already in
    `scripts/docker/Dockerfile.orx`.
+4. Do NOT add a `COPY`/`rosdep install` pair here — `scripts/docker/Dockerfile.orx`
+   already resolves every `src/**/package.xml` dependency one layer down, and
+   C3/C8 reserve both to that layer.
 
 ```dockerfile
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
 
-# Add any project-specific apt packages here.
-
-COPY --parents src/**/package.xml /tmp/src
-RUN apt-get update \
-    && rosdep update \
-    && rosdep install --from-paths /tmp/src --ignore-src -r -y \
-    && rm -rf /tmp/src /var/lib/apt/lists/*
+# Add any project-specific apt packages here, e.g.:
+# RUN apt-get update && apt-get install -y --no-install-recommends \
+#     ros-jazzy-my-dep \
+#     && rm -rf /var/lib/apt/lists/*
 ```
 
 ## Step 5 — Create `config/cyclone_profile.xml`
@@ -748,8 +859,8 @@ Save as `run_dev_<SUFFIX>.sh`; equivalent wrappers for `launch_<SUFFIX>.sh` →
 
 Everything under `scripts/` (`run_dev.sh`, `launch.sh`, `build_package.sh`,
 `deploy.sh`, `lib/common.sh`, `docker/Dockerfile.orx`,
-`docker/Dockerfile.deploy`, `docker/entrypoint.sh`, `TEMPLATE_VERSION`) ships
-with the template unmodified — note `.isaac_ros_common-config`,
+`docker/Dockerfile.deploy`, `TEMPLATE_VERSION`) ships with the template
+unmodified — note `.isaac_ros_common-config`,
 `.build_image_layers.yaml`, and `.isaac-ros-cli/config.yaml` are all
 generated artifacts (see @architecture's "Layer discovery"), so they aren't
 part of this check. If any of these need to change to support a new
@@ -775,7 +886,7 @@ the next `run_dev_<SUFFIX>.sh`/`launch_<SUFFIX>.sh` invocation.
 
 After adding either, run `./run_dev_<SUFFIX>.sh --rebuild` and confirm the new
 key appears in `scripts/.build_image_layers.yaml`'s `image_key_order` and
-`scripts/.isaac-ros-cli/config.yaml`'s `additional_image_keys`.
+the generated CLI config's `additional_image_keys`.
 
 
 # @constraints
@@ -787,17 +898,20 @@ each constraint after making changes.
 |----|-----------|
 | C1 | `CYCLONEDDS_URI` MUST NOT appear in `config/dockerargs`. |
 | C2 | `ros-jazzy-rmw-cyclonedds-cpp` MUST be installed in `scripts/docker/Dockerfile.orx`, not in `config/docker/Dockerfile.project`. |
-| C3 | `rosdep install` MUST NOT be called outside of `config/docker/Dockerfile.orx` and `scripts/docker/Dockerfile.deploy`. |
+| C3 | `rosdep install` MUST NOT be called outside of `scripts/docker/Dockerfile.orx` and `scripts/docker/Dockerfile.deploy`. |
 | C4 | `colcon build` MUST NOT be called inside any Dockerfile **except** `scripts/docker/Dockerfile.deploy` (the standalone deploy image is the one deliberate exception — it bakes a full build into the image). |
-| C5 | `additional_image_keys` (generated `scripts/.isaac-ros-cli/config.yaml`) MUST equal, in the same order, the dot-sequence in `scripts/.build_image_layers.yaml`'s single `image_key_order` entry (minus the leading `isaac_ros` key, which is implicit/base and never listed in `additional_image_keys`). Both MUST be produced by a single call to `isaac_infra::discover_image_keys` — never hand-listed separately. |
+| C5 | `additional_image_keys` (generated `scripts/.isaac-home/.config/isaac-ros-cli/config.yaml`) MUST equal, in the same order, the dot-sequence in `scripts/.build_image_layers.yaml`'s single `image_key_order` entry (minus the leading `isaac_ros` key, which is implicit/base and never listed in `additional_image_keys`). Both MUST be produced by a single call to `isaac_infra::discover_image_keys` — never hand-listed separately. |
 | C6 | The `context_overrides` entries for `isaac_ros`, `orx`, and `project` MUST resolve to the workspace root. Auto-discovered vendor keys (`config/docker/Dockerfile.<key>`, including symlinks into `src/<pkg>/docker/`) MUST NOT get an explicit override (so they default to `config/docker/` as context). |
 | C7 | `.dockerignore` MUST exclude `build/`, `install/`, `log/`, `.git/`. |
 | C8 | No repo files should be `COPY`-ed in `config/docker/Dockerfile.project`. (`scripts/docker/Dockerfile.orx` and `scripts/docker/Dockerfile.deploy` are the deliberate exceptions — they `COPY` from `config/` and `src/` respecitvely.) |
 | C9 | Nothing under `scripts/` is hand-edited per project, with exactly one exception: `scripts/TEMPLATE_VERSION`, bumped only by the template repo's own maintainer, never by a project that forked/merged from it — see `scripts/NOEDIT.md` and "Template versioning" in `doc/ISAAC_ROS_ENV.md`. |
-| C10 | `ISAAC_ROS_WS` MUST be `WORKSPACE/scripts` for all `isaac-ros activate` calls (required by `isaac_ros_common_config_utils.py` for build config discovery; this is also where this template's own mechanism scripts live — unchanged by the restructure). |
+| C10 | The build pass MUST set `ISAAC_ROS_WS=WORKSPACE/scripts` (required by `isaac_ros_common_config_utils.py`, whose only candidate is `$ISAAC_ROS_WS/../scripts/.build_image_layers.yaml`) and the launch pass MUST set `ISAAC_ROS_WS=WORKSPACE` (the CLI derives the `/workspaces/isaac_ros-dev` bind-mount source from it). Both MUST go through `isaac_infra::activate_build`/`isaac_infra::activate_start` rather than calling `isaac-ros activate` inline, and `ISAAC_DIR` MUST NOT be relied on — CLI 2.4.0+ ignores it. See "`ISAAC_ROS_WS` overloading". |
+| C10a | Build and launch MUST stay separate `isaac-ros activate` invocations: build with `--build-only`, never letting `activate` double as the launch. Both MUST use only public `isaac-ros activate` flags — no importing `isaac_ros_cli` Python modules and no invoking `/usr/lib/isaac-ros-cli/run_dev.py` directly, both of which are private surfaces that changed shape between CLI 2.3.0 and 2.4.0. |
+| C10b | `--build-only` MUST NOT be combined with `--use-cached-build-image` — `run_dev.py`'s `ensure_image_available()` returns immediately in that case, so the build silently no-ops and leaves `CACHED` stale. |
+| C10c | `scripts/run_dev.sh` and `scripts/launch.sh` MUST call `isaac_infra::require_cli_version` before any activate call: `--build-only`/`--start-only` need isaac-ros-cli >= 2.4.0, and without the guard an older CLI fails with an opaque click usage error. |
 | C11 | `config/dockerargs` MUST be read by `scripts/run_dev.sh`/`scripts/launch.sh` (via `scripts/lib/common.sh`'s `isaac_infra::build_docker_args_file`) and injected into `$DOCKER_ARGS_FILE` — never rely on the CLI to find a `scripts/.isaac_ros_dev-dockerargs` file, which this template does not maintain. |
 | C12 | The `CACHED_LOCAL`/global-tag-stamping logic MUST be implemented once in `scripts/lib/common.sh` (`isaac_infra::set_image_vars`, `isaac_infra::consistency_guard`, `isaac_infra::stamp_global_cache`) and used identically by both `scripts/run_dev.sh` and `scripts/launch.sh` — not duplicated inline. |
-| C13 | `scripts/.isaac-ros-cli/config.yaml`, `scripts/.build_image_layers.yaml`, and `scripts/.isaac_ros_common-config` MUST all be generated artifacts (via `isaac_infra::render_cli_config`, `isaac_infra::render_build_image_layers`, and `isaac_infra::render_common_config` respectively), gitignored, never committed with project-specific content. |
+| C13 | `scripts/.isaac-home/.config/isaac-ros-cli/config.yaml`, `scripts/.build_image_layers.yaml`, and `scripts/.isaac_ros_common-config` MUST all be generated artifacts (via `isaac_infra::render_cli_config`, `isaac_infra::render_build_image_layers`, and `isaac_infra::render_common_config` respectively), gitignored, never committed with project-specific content. |
 | C14 | `scripts/docker/Dockerfile.deploy` MUST NOT be referenced by `scripts/.build_image_layers.yaml` or any `isaac-ros activate` invocation — it is built exclusively via plain `docker build`/buildx in `scripts/deploy.sh`, fully decoupled from the isaac-ros CLI. |
 | C15 | `LAUNCH_PKG` and `LAUNCH_FILE` MUST be passed as both `ARG` and `ENV` in `scripts/docker/Dockerfile.deploy` so they have build-time defaults from `config/project.env` and remain overridable via `docker run -e`. |
 | C16 | `image_key_order` in `scripts/.build_image_layers.yaml` MUST contain exactly one list entry (a dot-joined compound string) — the isaac-ros CLI silently ignores any entry beyond the first. |
@@ -806,7 +920,7 @@ each constraint after making changes.
 | C20 | `scripts/run_dev.sh` and `scripts/launch.sh` MUST export `HOME` to `isaac_infra::isolated_home`'s directory before every `isaac-ros activate` call, and MUST do so only after any `isaac_infra::setup_xauth` call in the same script (which needs the real host `$HOME`) — see "Host `$HOME` isolation" in @architecture. `scripts/.isaac-home/` MUST be gitignored. |
 | C21 | Every `*.sh` file in `scripts/entrypoint_additions/` or `config/entrypoint_additions/` MUST match `NN-name.sh` (a two-digit numeric prefix). |
 | C22 | `scripts/entrypoint_additions/` files MUST use prefix `00`-`49`; `config/entrypoint_additions/` files MUST use prefix `50`-`99` — so template scripts always run before project scripts once merged into one directory. |
-| C23 | No basename may appear in both `scripts/entrypoint_additions/` and `config/entrypoint_additions/` (a `COPY` from the second source directory would silently overwrite a same-named file from the first). C20-C22 are all enforced by `scripts/lib/common.sh`'s `isaac_infra::check_entrypoint_additions`, called identically from `scripts/run_dev.sh` and `scripts/launch.sh` (same C12-style centralization requirement). |
+| C23 | No basename may appear in both `scripts/entrypoint_additions/` and `config/entrypoint_additions/` (a `COPY` from the second source directory would silently overwrite a same-named file from the first). C21-C23 are all enforced by `scripts/lib/common.sh`'s `isaac_infra::check_entrypoint_additions`, called identically from `scripts/run_dev.sh` and `scripts/launch.sh` (same C12-style centralization requirement). |
 
 
 # @validation
@@ -814,6 +928,14 @@ each constraint after making changes.
 Run after completing setup or after any modification.
 
 ```bash
+# 0. Helper — inspect CODE, not prose.
+#
+# Most of the strings these checks look for ALSO occur in the explanatory
+# comments of the very files being checked, so a naive `grep -q` over a whole
+# file reports violations for a perfectly correct tree. Every check whose
+# pattern could plausibly appear in a comment must filter through `code` first.
+code() { grep -vE '^[[:space:]]*#' "$@"; }
+
 # 1. File existence
 for f in \
     config/project.env \
@@ -831,7 +953,6 @@ for f in \
     scripts/lib/common.sh \
     scripts/docker/Dockerfile.orx \
     scripts/docker/Dockerfile.deploy \
-    scripts/docker/entrypoint.sh \
     scripts/NOEDIT.md \
     scripts/TEMPLATE_VERSION \
     scripts/entrypoint_additions/README.md \
@@ -842,7 +963,7 @@ done
 # 2. Executable bits
 for f in run_dev_<SUFFIX>.sh launch_<SUFFIX>.sh build_package_<SUFFIX>.sh \
           scripts/run_dev.sh scripts/launch.sh scripts/build_package.sh \
-          scripts/deploy.sh scripts/docker/entrypoint.sh; do
+          scripts/deploy.sh; do
     test -x "$f" || echo "NOT EXECUTABLE: $f"
 done
 
@@ -873,12 +994,47 @@ for fn in isaac_infra::set_image_vars isaac_infra::consistency_guard isaac_infra
 done
 
 # 4d. Constraint C13 — generated CLI config + build layers + common-config are gitignored, not committed
-git check-ignore -q scripts/.isaac-ros-cli/config.yaml \
-    || echo "VIOLATION C13: scripts/.isaac-ros-cli/config.yaml is not gitignored"
+git check-ignore -q scripts/.isaac-home/.config/isaac-ros-cli/config.yaml \
+    || echo "VIOLATION C13: generated CLI config is not gitignored"
+test -e scripts/.isaac-ros-cli \
+    && echo "VIOLATION C13: stale pre-0.3.0 scripts/.isaac-ros-cli/ present (outranks the USER-scope config in the build pass)"
 git check-ignore -q scripts/.build_image_layers.yaml \
     || echo "VIOLATION C13: scripts/.build_image_layers.yaml is not gitignored"
 git check-ignore -q scripts/.isaac_ros_common-config \
     || echo "VIOLATION C13: scripts/.isaac_ros_common-config is not gitignored"
+
+# 4d-bis. Constraints C10/C10a/C10b/C10c — two-pass activate split
+# (uses the `code` helper from section 0 throughout — every string below also
+# appears in common.sh's own ISAAC_ROS_WS comment block)
+for fn in isaac_infra::activate_build isaac_infra::activate_start isaac_infra::require_cli_version; do
+    code scripts/lib/common.sh | grep -q "^${fn}()" \
+        || echo "VIOLATION C10: $fn not defined in common.sh"
+done
+code scripts/lib/common.sh | grep -qF 'ISAAC_ROS_WS="${WORKSPACE}/scripts"' \
+    || echo "VIOLATION C10: build pass does not pin ISAAC_ROS_WS to WORKSPACE/scripts"
+code scripts/lib/common.sh | grep -qF 'ISAAC_ROS_WS="${WORKSPACE}"' \
+    || echo "VIOLATION C10: launch pass does not pin ISAAC_ROS_WS to WORKSPACE"
+code scripts/lib/common.sh | grep -q 'isaac-ros activate --build-only' \
+    || echo "VIOLATION C10a: activate_build does not use --build-only"
+code scripts/lib/common.sh | grep -q 'isaac-ros activate --start-only' \
+    || echo "VIOLATION C10a: activate_start does not use --start-only"
+for f in scripts/run_dev.sh scripts/launch.sh; do
+    grep -q "isaac_infra::require_cli_version" "$f" \
+        || echo "VIOLATION C10c: $f does not call isaac_infra::require_cli_version"
+    code "$f" | grep -q 'isaac-ros activate' \
+        && echo "VIOLATION C10: $f calls isaac-ros activate inline instead of via the helpers"
+    code "$f" | grep -q 'ISAAC_DIR' \
+        && echo "VIOLATION C10: $f sets ISAAC_DIR, which CLI 2.4.0+ ignores"
+done
+for f in $(find scripts -name '*.sh' -o -name '*.py'); do
+    code "$f" | grep -q 'run_dev\.py' \
+        && echo "VIOLATION C10a: $f invokes run_dev.py directly (private CLI surface)"
+    code "$f" | grep -q 'isaac_ros_cli' \
+        && echo "VIOLATION C10a: $f uses the private isaac_ros_cli package"
+done
+code scripts/lib/common.sh scripts/run_dev.sh scripts/launch.sh \
+    | grep -q -- '--build-only.*--use-cached-build-image\|--use-cached-build-image.*--build-only' \
+    && echo "VIOLATION C10b: --build-only combined with --use-cached-build-image"
 
 # 4e. Constraint C14 — Dockerfile.deploy not wired into the CLI build
 test -f scripts/.build_image_layers.yaml \
@@ -886,9 +1042,13 @@ test -f scripts/.build_image_layers.yaml \
     && echo "VIOLATION C14: Dockerfile.deploy referenced from build_image_layers.yaml"
 
 # 4f. Constraint C16 — exactly one image_key_order entry (after generation)
-test -f scripts/.build_image_layers.yaml \
-    && [[ "$(yq '.image_key_order | length' scripts/.build_image_layers.yaml)" == "1" ]] \
-    || echo "VIOLATION C16: image_key_order must have exactly one entry (run ./run_dev_<SUFFIX>.sh once first)"
+if ! command -v yq >/dev/null; then
+    echo "SKIP C16: yq not installed"
+elif [[ ! -f scripts/.build_image_layers.yaml ]]; then
+    echo "SKIP C16: run ./run_dev_<SUFFIX>.sh once to generate scripts/.build_image_layers.yaml"
+elif [[ "$(yq '.image_key_order | length' scripts/.build_image_layers.yaml)" != "1" ]]; then
+    echo "VIOLATION C16: image_key_order must have exactly one entry"
+fi
 
 # 4g. Constraint C5/C6 — discovery function exists and is used identically
 grep -q "isaac_infra::discover_image_keys" scripts/lib/common.sh \
@@ -897,8 +1057,11 @@ for f in scripts/run_dev.sh scripts/launch.sh; do
     grep -q "isaac_infra::discover_image_keys" "$f" \
         || echo "VIOLATION C5: $f does not call isaac_infra::discover_image_keys"
 done
-grep -q "src/\*/docker" scripts/lib/common.sh \
-    && echo "VIOLATION: src/*/docker/ auto-discovery was removed in TEMPLATE_VERSION 1.0.0 and must not reappear in common.sh"
+# NB: `code` is essential here — discover_image_keys carries a comment
+# explaining that this glob was removed, which a plain grep flags as the very
+# violation it is documenting.
+code scripts/lib/common.sh | grep -q "src/\*/docker" \
+    && echo "VIOLATION: src/*/docker/ auto-discovery was removed and must not reappear in common.sh"
 
 # 4h. Constraint C18 — common-config search dirs are literal paths, not globs
 grep -q "isaac_infra::render_common_config" scripts/lib/common.sh \
@@ -941,13 +1104,22 @@ done
 
 # 5. Constraint C5/C16 — key sync, generated at runtime
 echo "Run ./run_dev_<SUFFIX>.sh once, then inspect:"
-echo "  cat scripts/.isaac-ros-cli/config.yaml"
+echo "  cat scripts/.isaac-home/.config/isaac-ros-cli/config.yaml"
 echo "  cat scripts/.build_image_layers.yaml"
 
 # 6. No old filenames remain (note: .md files are NOT excluded — doc drift
 # from an earlier incomplete deploy->launch rename is exactly what this check
 # is meant to catch)
-grep -rn 'project_orx\.env\|scripts/\.isaac_ros_dev-dockerargs\|scripts/docker/Dockerfile\.dependency\|deploy_orx\.sh\|deploy_<' \
+#
+# `scripts/.isaac_ros_dev-dockerargs` is deliberately NOT in this list. It is
+# not a renamed file: it is a path the template documents at length as one that
+# must never exist (C11, and the "Docker args loading" section). Listing it here
+# made the check fire on its own explanatory prose — the same self-triggering
+# trap as the `src/*/docker` check in 4g. That the file is absent is already
+# asserted by the `test -f` check in 4b.
+# Each pattern brackets one character (project[_]orx, Dockerfile[.]dependency, ...)
+# so this grep line does not match itself when scanning this very document.
+grep -rn 'project[_]orx\.env\|Dockerfile[.]dependency\|deploy[_]orx\.sh\|deploy[_]<' \
     --include='*.sh' --include='*.py' --include='*.yaml' --include='*.md' .
 ```
 

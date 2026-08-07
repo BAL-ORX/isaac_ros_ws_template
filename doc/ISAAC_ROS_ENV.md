@@ -26,7 +26,7 @@ config/                  — VISIBLE: everything you edit when adapting this tem
 scripts/                  — HIDDEN/IMMUTABLE: do not hand-edit, see scripts/NOEDIT.md
   run_dev.sh, launch.sh, build_package.sh, deploy.sh, lib/common.sh
                            — real mechanism behind the three root wrappers + the deploy image build
-  .isaac_ros_common-config, .build_image_layers.yaml, .isaac-ros-cli/config.yaml
+  .isaac_ros_common-config, .build_image_layers.yaml, .isaac-home/.config/isaac-ros-cli/config.yaml
                            — GENERATED on every run_dev.sh/launch.sh invocation, gitignored
                              (.isaac_ros_common-config's search dirs are a fixed literal list —
                              the installed CLI does not glob-expand search dirs, so a wildcard
@@ -61,7 +61,7 @@ What it does, in order:
 2. If none exists, pulls the pre-built image from the registry defined in `config/project.env`.
 3. If the pull fails, builds the image locally from `Dockerfile.orx` + `Dockerfile.project`.
 4. Injects CycloneDDS configuration (see [CycloneDDS](#cyclonedds)).
-5. Starts the container via `isaac-ros activate` and drops you into a shell at `/workspaces/isaac_ros-dev`.
+5. Starts the container via `isaac-ros activate --start-only` and drops you into a shell at `/workspaces/isaac_ros-dev`.
 
 The workspace root is bind-mounted at `/workspaces/isaac_ros-dev` — edits on the host are immediately visible inside the container.
 
@@ -107,7 +107,7 @@ Rebuild when you modify `config/docker/Dockerfile.project` (new apt packages, ch
 ./run_dev_orx.sh --rebuild
 ```
 
-This calls `isaac-ros activate --build-local`, builds all layers in the order defined in `scripts/.build_image_layers.yaml`, then:
+This calls `isaac-ros activate --build-only --build-local`, builds all layers in the order defined in `scripts/.build_image_layers.yaml`, then:
 - Tags the result as `cached_isaac_run_dev_image_local:latest` (used locally).
 - Tags it as `<REGISTRY>/<PROJECT_NAME>:dev` so it can be pushed to the registry.
 
@@ -188,7 +188,7 @@ The dev image is derived as `${REGISTRY}/${PROJECT_NAME}:dev`; the deploy image 
 ### `scripts/` — do not edit
 
 Everything under `scripts/` is machine-owned: either static template mechanism, or
-(for `scripts/.isaac-ros-cli/config.yaml` and `scripts/.build_image_layers.yaml`)
+(for the generated CLI config and `scripts/.build_image_layers.yaml`)
 regenerated fresh on every invocation from `config/project.env` and whatever
 Dockerfiles are discovered under `config/docker/`. See `scripts/NOEDIT.md`. If
 you think you need to edit something in `scripts/`, you almost certainly want
@@ -198,8 +198,11 @@ to edit or add a file under `config/` instead.
 
 The Docker layer you maintain. It runs on top of `scripts/docker/Dockerfile.orx` and:
 
-1. Installs any project-specific apt packages.
-2. Copies only `package.xml` files (not source code) and runs `rosdep install` — this layer is Docker-cached until a `package.xml` changes, so `colcon build` inside the container never needs a network call.
+Installs any project-specific apt packages — and nothing else. `rosdep install`
+does not belong here: `Dockerfile.orx` already copies every
+`src/**/package.xml` and resolves its dependencies one layer down, so that
+layer stays Docker-cached until a `package.xml` changes and `colcon build`
+inside the container never needs a network call.
 
 ```dockerfile
 ARG BASE_IMAGE
@@ -208,12 +211,6 @@ FROM ${BASE_IMAGE}
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ros-jazzy-my-dep \
     && rm -rf /var/lib/apt/lists/*
-
-COPY --parents src/**/package.xml /tmp/src
-RUN apt-get update \
-    && rosdep update \
-    && rosdep install --from-paths /tmp/src --ignore-src -r -y \
-    && rm -rf /tmp/src /var/lib/apt/lists/*
 ```
 
 ### `config/docker/Dockerfile.<key>` — optional extra (vendor) layer
@@ -329,7 +326,7 @@ from what's on disk**, not hand-listed:
 
 This discovery (`scripts/lib/common.sh`'s `isaac_infra::discover_image_keys`)
 runs on every `run_dev.sh`/`launch.sh` invocation and produces both
-`scripts/.build_image_layers.yaml` and `scripts/.isaac-ros-cli/config.yaml` —
+`scripts/.build_image_layers.yaml` and the generated CLI config —
 **both are now generated, gitignored artifacts**, never hand-edited.
 `image_key_order` is always written as a single dotted entry (the isaac-ros
 CLI only reads the *first* list entry and splits it by `.`, silently

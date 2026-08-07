@@ -4,7 +4,7 @@
 # file is part of the template's fixed mechanism, not project config.
 #
 # If the dev container (from run_dev_orx.sh) is already running, exec-s into it.
-# Otherwise uses `isaac-ros activate` to start it in the background.
+# Otherwise starts it in the background via isaac_infra::activate_start.
 #
 # Usage:
 #   ./launch_orx.sh [LAUNCH_FILE [LAUNCH_ARGS...]]
@@ -23,6 +23,7 @@ source "${WORKSPACE}/scripts/lib/common.sh"
 # Project-specific values (PROJECT_NAME, REGISTRY, LAUNCH_PKG, LAUNCH_FILE, DEPLOY_TAG)
 source "${WORKSPACE}/config/project.env"
 
+isaac_infra::require_cli_version
 isaac_infra::set_image_vars
 isaac_infra::discover_image_keys
 isaac_infra::check_entrypoint_additions
@@ -35,8 +36,9 @@ LAUNCH_FILE="${1:-${LAUNCH_FILE}}"
 shift 2>/dev/null || true
 LAUNCH_ARGS="${*:-}"
 
-# Container name is canonical in scripts/.isaac-ros-cli/config.yaml (generated above)
-CONTAINER=$(grep -m1 'container_name:' "${WORKSPACE}/scripts/.isaac-ros-cli/config.yaml" | awk '{print $2}')
+# Container name — derived from PROJECT_NAME by the same helper that renders it
+# into the generated CLI config, so both always agree.
+CONTAINER="$(isaac_infra::container_name)"
 
 # ── Project consistency guard ────────────────────────────────────────────────
 # launch can be invoked without run_dev (e.g. when juggling multiple projects),
@@ -86,12 +88,13 @@ if ! docker ps --quiet --filter "name=^/${CONTAINER}$" | grep -q .; then
     echo "[launch] Starting container..."
 
     # --detach so activate returns immediately, plus CYCLONEDDS_URI injected here
-    # so it overrides the workspace dockerargs.
+    # so it overrides the workspace dockerargs. isaac_infra::activate_start puts
+    # the workspace ROOT — not scripts/ — at /workspaces/isaac_ros-dev; see the
+    # ISAAC_ROS_WS comment block in lib/common.sh.
     _DETACH_ARGS="$(isaac_infra::build_docker_args_file --detach)"
-    DOCKER_ARGS_FILE="${_DETACH_ARGS}" \
-    ISAAC_DIR="${WORKSPACE}" \
-    ISAAC_ROS_WS="${WORKSPACE}/scripts" \
-        isaac-ros activate --use-cached-build-image
+    export DOCKER_ARGS_FILE="${_DETACH_ARGS}"
+    isaac_infra::activate_start --use-cached-build-image
+    unset DOCKER_ARGS_FILE
 
     rm -f "${_DETACH_ARGS}"
 

@@ -91,6 +91,6 @@ the full design.
 
 Adding any of the above — even a brand-new vendor layer — never requires
 touching `scripts/`. The image layer composition
-(`scripts/.build_image_layers.yaml`, `scripts/.isaac-ros-cli/config.yaml`) is
+(`scripts/.build_image_layers.yaml`, the generated CLI config) is
 regenerated from what's on disk on every `run_dev_orx.sh`/`launch_orx.sh`
 invocation.
