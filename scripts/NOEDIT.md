@@ -18,6 +18,9 @@ Nothing in here is project-specific:
 
 - `run_dev.sh`, `launch.sh`, `build_package.sh`, `deploy.sh`, `lib/common.sh` —
   generic mechanism, identical across every project using this template.
+- `doctor.sh` — runs every structural and constraint check from
+  `doc/ISAAC_ROS_SETUP.doclang.md`'s @validation section. Run it after any
+  change to this directory; exit status 1 means something drifted.
 - `package_registry.sh`, `lib/registry.sh` — release/build/publish ROS
   packages to the BAL-ORX rosdep registry; see `doc/ORX_PACKAGE_REGISTRY.md`.
 - `.isaac_ros_common-config`, `.isaac-home/.config/isaac-ros-cli/config.yaml`,

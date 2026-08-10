@@ -925,203 +925,35 @@ each constraint after making changes.
 
 # @validation
 
-Run after completing setup or after any modification.
+Run after completing setup, and after any modification to the template:
 
 ```bash
-# 0. Helper — inspect CODE, not prose.
-#
-# Most of the strings these checks look for ALSO occur in the explanatory
-# comments of the very files being checked, so a naive `grep -q` over a whole
-# file reports violations for a perfectly correct tree. Every check whose
-# pattern could plausibly appear in a comment must filter through `code` first.
-code() { grep -vE '^[[:space:]]*#' "$@"; }
-
-# 1. File existence
-for f in \
-    config/project.env \
-    config/cyclone_profile.xml \
-    config/dockerargs \
-    config/docker/Dockerfile.project \
-    run_dev_<SUFFIX>.sh \
-    launch_<SUFFIX>.sh \
-    build_package_<SUFFIX>.sh \
-    .dockerignore \
-    scripts/run_dev.sh \
-    scripts/launch.sh \
-    scripts/build_package.sh \
-    scripts/deploy.sh \
-    scripts/lib/common.sh \
-    scripts/docker/Dockerfile.orx \
-    scripts/docker/Dockerfile.deploy \
-    scripts/NOEDIT.md \
-    scripts/TEMPLATE_VERSION \
-    scripts/entrypoint_additions/README.md \
-    config/entrypoint_additions/README.md; do
-    test -f "$f" || echo "MISSING: $f"
-done
-
-# 2. Executable bits
-for f in run_dev_<SUFFIX>.sh launch_<SUFFIX>.sh build_package_<SUFFIX>.sh \
-          scripts/run_dev.sh scripts/launch.sh scripts/build_package.sh \
-          scripts/deploy.sh; do
-    test -x "$f" || echo "NOT EXECUTABLE: $f"
-done
-
-# 3. Bash syntax
-for f in run_dev_<SUFFIX>.sh launch_<SUFFIX>.sh build_package_<SUFFIX>.sh \
-          scripts/run_dev.sh scripts/launch.sh scripts/build_package.sh \
-          scripts/deploy.sh scripts/lib/common.sh; do
-    bash -n "$f"
-done
-
-# 4. Constraint C1 — CYCLONEDDS_URI absent from config/dockerargs
-grep -q 'CYCLONEDDS_URI' config/dockerargs \
-    && echo "VIOLATION C1: CYCLONEDDS_URI found in config/dockerargs"
-
-# 4b. Constraint C11 — run/launch scripts use the shared dockerargs builder
-grep -q "isaac_infra::build_docker_args_file" scripts/run_dev.sh \
-    || echo "VIOLATION C11: run_dev.sh does not use the shared dockerargs builder"
-grep -q "isaac_infra::build_docker_args_file" scripts/launch.sh \
-    || echo "VIOLATION C11: launch.sh does not use the shared dockerargs builder"
-test -f scripts/.isaac_ros_dev-dockerargs \
-    && echo "VIOLATION C11: scripts/.isaac_ros_dev-dockerargs should not exist in this template"
-
-# 4c. Constraint C12 — centralized cache-tag logic used by both scripts
-for fn in isaac_infra::set_image_vars isaac_infra::consistency_guard isaac_infra::stamp_global_cache; do
-    grep -q "$fn" scripts/lib/common.sh || echo "VIOLATION C12: $fn not defined in common.sh"
-    grep -q "$fn" scripts/run_dev.sh || echo "VIOLATION C12: $fn not called from run_dev.sh"
-    grep -q "$fn" scripts/launch.sh || echo "VIOLATION C12: $fn not called from launch.sh"
-done
-
-# 4d. Constraint C13 — generated CLI config + build layers + common-config are gitignored, not committed
-git check-ignore -q scripts/.isaac-home/.config/isaac-ros-cli/config.yaml \
-    || echo "VIOLATION C13: generated CLI config is not gitignored"
-test -e scripts/.isaac-ros-cli \
-    && echo "VIOLATION C13: stale pre-0.3.0 scripts/.isaac-ros-cli/ present (outranks the USER-scope config in the build pass)"
-git check-ignore -q scripts/.build_image_layers.yaml \
-    || echo "VIOLATION C13: scripts/.build_image_layers.yaml is not gitignored"
-git check-ignore -q scripts/.isaac_ros_common-config \
-    || echo "VIOLATION C13: scripts/.isaac_ros_common-config is not gitignored"
-
-# 4d-bis. Constraints C10/C10a/C10b/C10c — two-pass activate split
-# (uses the `code` helper from section 0 throughout — every string below also
-# appears in common.sh's own ISAAC_ROS_WS comment block)
-for fn in isaac_infra::activate_build isaac_infra::activate_start isaac_infra::require_cli_version; do
-    code scripts/lib/common.sh | grep -q "^${fn}()" \
-        || echo "VIOLATION C10: $fn not defined in common.sh"
-done
-code scripts/lib/common.sh | grep -qF 'ISAAC_ROS_WS="${WORKSPACE}/scripts"' \
-    || echo "VIOLATION C10: build pass does not pin ISAAC_ROS_WS to WORKSPACE/scripts"
-code scripts/lib/common.sh | grep -qF 'ISAAC_ROS_WS="${WORKSPACE}"' \
-    || echo "VIOLATION C10: launch pass does not pin ISAAC_ROS_WS to WORKSPACE"
-code scripts/lib/common.sh | grep -q 'isaac-ros activate --build-only' \
-    || echo "VIOLATION C10a: activate_build does not use --build-only"
-code scripts/lib/common.sh | grep -q 'isaac-ros activate --start-only' \
-    || echo "VIOLATION C10a: activate_start does not use --start-only"
-for f in scripts/run_dev.sh scripts/launch.sh; do
-    grep -q "isaac_infra::require_cli_version" "$f" \
-        || echo "VIOLATION C10c: $f does not call isaac_infra::require_cli_version"
-    code "$f" | grep -q 'isaac-ros activate' \
-        && echo "VIOLATION C10: $f calls isaac-ros activate inline instead of via the helpers"
-    code "$f" | grep -q 'ISAAC_DIR' \
-        && echo "VIOLATION C10: $f sets ISAAC_DIR, which CLI 2.4.0+ ignores"
-done
-for f in $(find scripts -name '*.sh' -o -name '*.py'); do
-    code "$f" | grep -q 'run_dev\.py' \
-        && echo "VIOLATION C10a: $f invokes run_dev.py directly (private CLI surface)"
-    code "$f" | grep -q 'isaac_ros_cli' \
-        && echo "VIOLATION C10a: $f uses the private isaac_ros_cli package"
-done
-code scripts/lib/common.sh scripts/run_dev.sh scripts/launch.sh \
-    | grep -q -- '--build-only.*--use-cached-build-image\|--use-cached-build-image.*--build-only' \
-    && echo "VIOLATION C10b: --build-only combined with --use-cached-build-image"
-
-# 4e. Constraint C14 — Dockerfile.deploy not wired into the CLI build
-test -f scripts/.build_image_layers.yaml \
-    && grep -rq 'Dockerfile.deploy' scripts/.build_image_layers.yaml \
-    && echo "VIOLATION C14: Dockerfile.deploy referenced from build_image_layers.yaml"
-
-# 4f. Constraint C16 — exactly one image_key_order entry (after generation)
-if ! command -v yq >/dev/null; then
-    echo "SKIP C16: yq not installed"
-elif [[ ! -f scripts/.build_image_layers.yaml ]]; then
-    echo "SKIP C16: run ./run_dev_<SUFFIX>.sh once to generate scripts/.build_image_layers.yaml"
-elif [[ "$(yq '.image_key_order | length' scripts/.build_image_layers.yaml)" != "1" ]]; then
-    echo "VIOLATION C16: image_key_order must have exactly one entry"
-fi
-
-# 4g. Constraint C5/C6 — discovery function exists and is used identically
-grep -q "isaac_infra::discover_image_keys" scripts/lib/common.sh \
-    || echo "VIOLATION C5: isaac_infra::discover_image_keys not defined in common.sh"
-for f in scripts/run_dev.sh scripts/launch.sh; do
-    grep -q "isaac_infra::discover_image_keys" "$f" \
-        || echo "VIOLATION C5: $f does not call isaac_infra::discover_image_keys"
-done
-# NB: `code` is essential here — discover_image_keys carries a comment
-# explaining that this glob was removed, which a plain grep flags as the very
-# violation it is documenting.
-code scripts/lib/common.sh | grep -q "src/\*/docker" \
-    && echo "VIOLATION: src/*/docker/ auto-discovery was removed and must not reappear in common.sh"
-
-# 4h. Constraint C18 — common-config search dirs are literal paths, not globs
-grep -q "isaac_infra::render_common_config" scripts/lib/common.sh \
-    || echo "VIOLATION C18: isaac_infra::render_common_config not defined in common.sh"
-if [[ -f scripts/.isaac_ros_common-config ]] && grep -q '[*?]' scripts/.isaac_ros_common-config; then
-    echo "VIOLATION C18: scripts/.isaac_ros_common-config contains a glob character"
-fi
-
-# 4i. Constraint C19 — TEMPLATE_VERSION exists and looks like a semver line
-test -f scripts/TEMPLATE_VERSION || echo "VIOLATION C19: scripts/TEMPLATE_VERSION is missing"
-grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' scripts/TEMPLATE_VERSION \
-    || echo "VIOLATION C19: scripts/TEMPLATE_VERSION does not contain a single semver line"
-test -f CHANGELOG.md && echo "VIOLATION C19: CHANGELOG.md should not exist — git history is the source of truth"
-
-# 4j. Constraint C20 — isolated $HOME used for isaac-ros activate, after setup_xauth, and gitignored
-grep -q "isaac_infra::isolated_home" scripts/lib/common.sh \
-    || echo "VIOLATION C20: isaac_infra::isolated_home not defined in common.sh"
-for f in scripts/run_dev.sh scripts/launch.sh; do
-    grep -q "isaac_infra::isolated_home" "$f" \
-        || echo "VIOLATION C20: $f does not call isaac_infra::isolated_home"
-done
-git check-ignore -q scripts/.isaac-home/ \
-    || echo "VIOLATION C20: scripts/.isaac-home/ is not gitignored"
-
-# 4k. Constraint C21/C22/C23 — entrypoint additions checked, called identically
-grep -q "isaac_infra::check_entrypoint_additions" scripts/lib/common.sh \
-    || echo "VIOLATION C21-C23: isaac_infra::check_entrypoint_additions not defined in common.sh"
-for f in scripts/run_dev.sh scripts/launch.sh; do
-    grep -q "isaac_infra::check_entrypoint_additions" "$f" \
-        || echo "VIOLATION C21-C23: $f does not call isaac_infra::check_entrypoint_additions"
-done
-for d in scripts/entrypoint_additions config/entrypoint_additions; do
-    for f in "$d"/*.sh; do
-        [[ -f "$f" ]] || continue
-        base="$(basename "$f")"
-        [[ "$base" =~ ^[0-9]{2}-.+\.sh$ ]] \
-            || echo "VIOLATION C20: $d/$base does not match NN-name.sh"
-    done
-done
-
-# 5. Constraint C5/C16 — key sync, generated at runtime
-echo "Run ./run_dev_<SUFFIX>.sh once, then inspect:"
-echo "  cat scripts/.isaac-home/.config/isaac-ros-cli/config.yaml"
-echo "  cat scripts/.build_image_layers.yaml"
-
-# 6. No old filenames remain (note: .md files are NOT excluded — doc drift
-# from an earlier incomplete deploy->launch rename is exactly what this check
-# is meant to catch)
-#
-# `scripts/.isaac_ros_dev-dockerargs` is deliberately NOT in this list. It is
-# not a renamed file: it is a path the template documents at length as one that
-# must never exist (C11, and the "Docker args loading" section). Listing it here
-# made the check fire on its own explanatory prose — the same self-triggering
-# trap as the `src/*/docker` check in 4g. That the file is absent is already
-# asserted by the `test -f` check in 4b.
-# Each pattern brackets one character (project[_]orx, Dockerfile[.]dependency, ...)
-# so this grep line does not match itself when scanning this very document.
-grep -rn 'project[_]orx\.env\|Dockerfile[.]dependency\|deploy[_]orx\.sh\|deploy[_]<' \
-    --include='*.sh' --include='*.py' --include='*.yaml' --include='*.md' .
+./scripts/doctor.sh          # every structural and constraint check
+./scripts/doctor.sh --env    # plus advisory checks on this machine
+./scripts/doctor.sh --list   # what it checks, without running anything
+./scripts/doctor.sh --quiet  # failures only
 ```
 
-All checks must produce no output (no missing files, no violations, no stale
-references).
+Exit status is 0 when every check passed and 1 when any failed. `skip` and
+`warn` never affect it, so this is safe to run in CI or from a git hook.
+
+`scripts/doctor.sh` is the executable form of this section. These checks used
+to live here as a shell block that had to be copied into a terminal by hand —
+so nobody ran it, and it drifted from the code it was meant to police (it
+checked for a file deleted three versions earlier, and never checked C2, C3,
+C4, C6, C7, C8, C15, C22 or C23 at all). The @constraints table above remains
+the specification; `doctor.sh` is its enforcement.
+
+**The coverage rule.** Every `C<n>` row in @constraints MUST have a matching
+`check_C<n>` function in `scripts/doctor.sh`, and every `check_C<n>` MUST have
+a row. `doctor.sh`'s own `coverage` check fails if either side is missing, so
+a constraint cannot be documented without a test, and a test cannot outlive
+the constraint it enforces. This is what keeps @constraints and the checks
+from drifting apart again.
+
+Two groups of checks cannot be purely mechanical, and say so when they run:
+
+| Check | Why it reports `skip` |
+|-------|----------------------|
+| C9 | A downstream property. After a template sync, verify by hand with `git diff template/main -- scripts/`. |
+| C5, C6, C14, C16 | These compare generated artifacts, so they stay skipped until `./run_dev_<SUFFIX>.sh` has been run once. |

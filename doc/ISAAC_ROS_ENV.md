@@ -26,6 +26,8 @@ config/                  — VISIBLE: everything you edit when adapting this tem
 scripts/                  — HIDDEN/IMMUTABLE: do not hand-edit, see scripts/NOEDIT.md
   run_dev.sh, launch.sh, build_package.sh, deploy.sh, lib/common.sh
                            — real mechanism behind the three root wrappers + the deploy image build
+  doctor.sh                — self-check: every structural and constraint check the
+                             template documents, as a runnable script (exit 1 on drift)
   .isaac_ros_common-config, .build_image_layers.yaml, .isaac-home/.config/isaac-ros-cli/config.yaml
                            — GENERATED on every run_dev.sh/launch.sh invocation, gitignored
                              (.isaac_ros_common-config's search dirs are a fixed literal list —
@@ -445,6 +447,7 @@ the template, without needing a full merge.
 
 | Task | Command |
 |------|---------|
+| Check the template is still consistent | `./scripts/doctor.sh` |
 | Start dev container | `./run_dev_orx.sh` |
 | Rebuild Docker image | `./run_dev_orx.sh --rebuild` |
 | Build ROS 2 package | `bash scripts/build_package.sh` |
