@@ -109,6 +109,78 @@ isaac_infra::container_name() {
     echo "${PROJECT_NAME}_dev_container"
 }
 
+# ── git-LFS false positive in the build pass ─────────────────────────────────
+# Work around a spurious "LFS file ... is missing" abort in isaac-ros-cli
+# 2.4.0's run_dev.py. TWO independent bugs have to line up for it to fire, which
+# is why it reproduces on some machines and not others:
+#
+#   1. git-lfs <= 3.4.x computes the presence marker printed by `git lfs
+#      ls-files` with a bare stat() of each repo-root-relative path, resolved
+#      against the PROCESS cwd. Run from a subdirectory every stat misses, so
+#      every file is reported '-' (pointer only) even when the real object is
+#      checked out and correctly smudged. Fixed upstream in 3.5.0 — but Ubuntu
+#      24.04 noble still ships 3.4.1, so stock Jetson/JetPack hosts have it.
+#   2. run_dev.py's check_lfs_files() runs `git lfs ls-files` with cwd=isaac_dir
+#      and then joins isaac_dir (== $ISAAC_ROS_WS) with each path it prints —
+#      which are root-relative on every git-lfs version. The build pass pins
+#      ISAAC_ROS_WS to WORKSPACE/scripts (see the ISAAC_ROS_WS block above), so
+#      the join yields WORKSPACE/scripts/src/... instead of WORKSPACE/src/...
+#
+# Either bug alone is harmless. Bug 2's join sits behind a `if "-" in ...` gate
+# that only bug 1 opens, and bug 1's bogus marker is otherwise only used to
+# build a path that would have resolved anyway. Together, `isaac-ros activate
+# --build-only` exits 1 on a fully intact checkout.
+#
+# Mirroring the LFS-bearing top-level workspace directories into scripts/ as
+# symlinks makes that join land on the real file regardless of git-lfs version.
+# Scoped to the directories `git lfs ls-files` actually reports — queried from
+# the workspace ROOT, where the marker is irrelevant and the paths are correct
+# on every version — so build/, install/ and log/ are never mirrored (they are
+# not covered by the scripts/* .gitignore entries, and a gitignore rule ending
+# in `/` does not match a symlink anyway). Symlinks only, not a bind mount, and
+# irrelevant to the Docker build context: COPY paths there are anchored at
+# WORKSPACE, not $ISAAC_ROS_WS. isaac_infra::activate_build removes them again
+# as soon as the CLI returns, so they are not part of the tree's steady state.
+declare -ga ISAAC_LFS_MIRRORS=()
+
+isaac_infra::mirror_workspace_for_lfs_check() {
+    ISAAC_LFS_MIRRORS=()
+    command -v git-lfs >/dev/null 2>&1 || return 0
+    git -C "${WORKSPACE}" rev-parse --git-dir >/dev/null 2>&1 || return 0
+
+    local top link
+    while read -r top; do
+        [[ -n "${top}" && "${top}" != "scripts" ]] || continue
+        [[ -d "${WORKSPACE}/${top}" ]] || continue
+        link="${WORKSPACE}/scripts/${top}"
+        # Refresh an existing symlink (repoints a stale/dangling one), create a
+        # missing one, and never touch a real file or directory in scripts/.
+        if [[ -L "${link}" ]]; then
+            ln -sfn "../${top}" "${link}"
+        elif [[ ! -e "${link}" ]]; then
+            ln -s "../${top}" "${link}"
+        else
+            continue
+        fi
+        ISAAC_LFS_MIRRORS+=("${link}")
+    done < <(git -C "${WORKSPACE}" lfs ls-files 2>/dev/null \
+                 | sed -n 's|^[0-9a-f]* [-*] ||p' | cut -d/ -f1 | sort -u)
+    # Explicit: under `set -e` a loop whose final body command is a false test
+    # would otherwise return non-zero and abort the caller.
+    return 0
+}
+
+# Remove only the symlinks isaac_infra::mirror_workspace_for_lfs_check created.
+isaac_infra::unmirror_workspace_for_lfs_check() {
+    local link
+    ((${#ISAAC_LFS_MIRRORS[@]} == 0)) && return 0
+    for link in "${ISAAC_LFS_MIRRORS[@]}"; do
+        [[ -L "${link}" ]] && rm -f "${link}"
+    done
+    ISAAC_LFS_MIRRORS=()
+    return 0
+}
+
 # Phase 1 — build/pull the image, WITHOUT starting a container. --build-only is
 # what lets every caller fall through to isaac_infra::activate_start afterwards
 # instead of letting `activate` double as the launch. Extra args are forwarded.
@@ -117,8 +189,12 @@ isaac_infra::container_name() {
 # ensure_image_available() returns immediately in that case, so the build would
 # silently no-op and leave $CACHED pointing at a stale image.
 isaac_infra::activate_build() {
+    local rc=0
+    isaac_infra::mirror_workspace_for_lfs_check
     ISAAC_ROS_WS="${WORKSPACE}/scripts" \
-        isaac-ros activate --build-only "$@"
+        isaac-ros activate --build-only "$@" || rc=$?
+    isaac_infra::unmirror_workspace_for_lfs_check
+    return "${rc}"
 }
 
 # Phase 2 — start (or attach to) the container, with the workspace ROOT mounted.

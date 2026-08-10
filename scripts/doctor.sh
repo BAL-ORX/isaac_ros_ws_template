@@ -60,6 +60,7 @@ DETAILS=()
 fail() { STATE="fail"; DETAILS+=("$*"); }
 skip() { [[ "${STATE}" == "fail" ]] || STATE="skip"; DETAILS+=("$*"); }
 warn() { [[ "${STATE}" == "fail" ]] || STATE="warn"; DETAILS+=("$*"); }
+note() { DETAILS+=("$*"); }   # context only; never changes the verdict
 
 run_check() {
     local id="$1" title="$2"
@@ -315,6 +316,51 @@ check_C10c() {
     done
 }
 
+check_C10d() {
+    local fn
+    for fn in isaac_infra::mirror_workspace_for_lfs_check isaac_infra::unmirror_workspace_for_lfs_check; do
+        code_only scripts/lib/common.sh | grep -q "^${fn}()" \
+            || fail "${fn} not defined in common.sh"
+    done
+
+    # Order is the whole point: mirror, then the CLI call, then unmirror.
+    local body n_mirror n_activate n_unmirror
+    body="$(code_only scripts/lib/common.sh | sed -n '/^isaac_infra::activate_build()/,/^}/p')"
+    n_mirror="$(grep -n 'isaac_infra::mirror_workspace_for_lfs_check' <<<"${body}" | head -1 | cut -d: -f1)"
+    n_activate="$(grep -n 'isaac-ros activate' <<<"${body}" | head -1 | cut -d: -f1)"
+    n_unmirror="$(grep -n 'isaac_infra::unmirror_workspace_for_lfs_check' <<<"${body}" | head -1 | cut -d: -f1)"
+    [[ -n "${n_mirror}" ]]   || fail "activate_build does not mirror before isaac-ros activate"
+    [[ -n "${n_unmirror}" ]] || fail "activate_build does not unmirror after isaac-ros activate"
+    if [[ -n "${n_mirror}" && -n "${n_activate}" && "${n_mirror}" -gt "${n_activate}" ]]; then
+        fail "activate_build mirrors after the CLI call, too late to affect it"
+    fi
+    if [[ -n "${n_unmirror}" && -n "${n_activate}" && "${n_unmirror}" -lt "${n_activate}" ]]; then
+        fail "activate_build unmirrors before the CLI call"
+    fi
+    grep -q 'return "${rc}"' <<<"${body}" \
+        || fail "activate_build does not preserve the CLI exit status across the cleanup"
+
+    # A blanket glob would also mirror build/, install/ and log/, and a
+    # .gitignore rule ending in / never matches a symlink to a directory.
+    code_only scripts/lib/common.sh | grep -qF '"${WORKSPACE}"/*/' \
+        && fail "LFS mirror uses a blanket WORKSPACE/*/ glob instead of git lfs ls-files"
+
+    # Cleanup makes the links transient, but an interrupted build leaves them
+    # behind, so every directory that would be mirrored must be gitignored.
+    if ! command -v git-lfs &>/dev/null || ! in_git; then
+        skip "git-lfs unavailable or not a git work tree; mirror targets unchecked"
+        return 0
+    fi
+    local d found=false
+    for d in $(git lfs ls-files 2>/dev/null | sed -n 's|^[0-9a-f]* [-*] ||p' | cut -d/ -f1 | sort -u); do
+        [[ -n "${d}" && "${d}" != "scripts" && -d "${d}" ]] || continue
+        found=true
+        ignored "scripts/${d}" || fail "scripts/${d} (LFS mirror target) is not gitignored"
+    done
+    [[ "${found}" == true ]] || note "no LFS-bearing top-level directory here; nothing would be mirrored"
+    return 0
+}
+
 check_C11() {
     local f
     for f in scripts/run_dev.sh scripts/launch.sh; do
@@ -541,6 +587,7 @@ CHECKS=(
     "C10a|build and launch stay separate, on public flags"
     "C10b|--build-only never pairs with --use-cached-build-image"
     "C10c|CLI version guarded before any activate"
+    "C10d|git-LFS mirror wraps the build pass"
     "C11|dockerargs injected via the shared builder"
     "C12|cache-tag logic centralised in common.sh"
     "C13|generated CLI configs are gitignored"

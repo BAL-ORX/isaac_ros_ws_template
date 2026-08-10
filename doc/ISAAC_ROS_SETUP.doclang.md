@@ -448,6 +448,81 @@ Dockerfile resolution, and the identical image hash.
   machine with no working `nvcr.io` login fails where it previously attached.
   `scripts/launch.sh` is unaffected (it does its own `docker ps` check first).
 
+## git-LFS false positive in the build pass — the `scripts/` mirror
+
+**Verified by reading `/usr/lib/isaac-ros-cli/run_dev.py`, by bisecting git-lfs
+releases against this repository, and by reproducing the failure end-to-end on
+an affected host.** Symptom: `./run_dev_<SUFFIX>.sh` aborts during the build
+pass with
+
+```
+LFS file src/atracsys/lib/aarch64/libSmartLogger64.a is missing.
+Please run `git lfs pull` after installing git-lfs.
+```
+
+on a checkout where the LFS objects are fully present and correctly smudged
+(`file` reports real ELF binaries, and `git lfs ls-files` run from the
+workspace root marks every entry `*`). `git lfs pull` changes nothing, because
+nothing is actually missing.
+
+**Two independent bugs must line up.** Neither is sufficient alone, which is
+why this reproduces on some machines and not others:
+
+| # | Bug | Where |
+|---|-----|-------|
+| 1 | `git lfs ls-files` prints repo-root-relative paths but computes each entry's `*`/`-` presence marker with a bare `stat()` resolved against the **process cwd**. Run from a subdirectory every stat misses, so every file is reported `-` ("pointer only") even when the object is checked out. | git-lfs **≤ 3.4.x**; fixed in 3.5.0 |
+| 2 | `check_lfs_files(isaac_dir)` runs `git lfs ls-files` with `cwd=isaac_dir`, then does `os.path.exists(os.path.join(isaac_dir, path))` on the root-relative paths it printed. The build pass pins `ISAAC_ROS_WS=WORKSPACE/scripts` (see "`ISAAC_ROS_WS` overloading" above), so the join yields `WORKSPACE/scripts/src/…` instead of `WORKSPACE/src/…`. | isaac-ros-cli 2.4.0 `run_dev.py` |
+
+Bug 2's join sits behind an `if "-" in line.split()[1]` gate that only bug 1
+opens; bug 1's bogus marker is otherwise only used to build a path that would
+have resolved anyway. Together the CLI `exit(1)`s on an intact tree. A
+`git lfs status` entry for the file suppresses the check independently, so a
+repo with unpushed LFS objects also silently escapes it — another reason the
+failure looks machine-specific.
+
+**Version split (bisected on this repository, from `scripts/`, real content on
+disk):**
+
+| git-lfs | marker from `scripts/` | Ships with |
+|---------|------------------------|------------|
+| 3.4.1 | `-` (wrong) | **Ubuntu 24.04 noble `universe`** — so stock Jetson/JetPack hosts |
+| 3.5.1, 3.6.0, 3.6.1, 3.7.1 | `*` (correct) | packagecloud / upstream releases |
+
+Upgrading git-lfs to ≥ 3.5.0 also resolves it, but the template must not
+*depend* on that: the affected version is the distro default on the exact
+platform this environment targets.
+
+**Workaround — `isaac_infra::mirror_workspace_for_lfs_check`.** Before the
+build pass, symlink each LFS-bearing top-level workspace directory into
+`scripts/` (`scripts/src -> ../src`), so bug 2's join lands on the real file
+whatever marker bug 1 produced. `isaac_infra::activate_build` calls
+`isaac_infra::unmirror_workspace_for_lfs_check` as soon as the CLI returns —
+capturing its exit status first, so the cleanup runs on failure too — leaving
+the symlinks out of the tree's steady state.
+
+Three properties of that helper are deliberate, not incidental:
+
+- **Scoped to LFS-bearing directories**, derived from `git lfs ls-files` run
+  from the workspace **root** (where the marker is irrelevant and the paths are
+  correct on every git-lfs version), not from a blanket glob of `WORKSPACE/*/`.
+  A blanket glob would also mirror `build/`, `install/` and `log/`, and those
+  would show up as untracked: a `.gitignore` rule ending in `/` matches only a
+  real directory, never a symlink to one. On this repository the scoped form
+  produces exactly one link, `scripts/src`.
+- **Never clobbers a real path.** It refreshes an existing symlink (repointing
+  a stale or dangling one), creates a missing one, and skips anything that is a
+  real file or directory in `scripts/`.
+- **Returns 0 explicitly**, and no-ops cleanly when git-lfs is absent or the
+  workspace is not a git repository. `scripts/run_dev.sh` runs under
+  `set -euo pipefail`, where a loop whose final body command is a false test
+  would otherwise abort the caller.
+
+The mirror is irrelevant to the Docker build context — layer contexts are
+anchored at `WORKSPACE` via `context_overrides`, and `Dockerfile.orx`'s
+`COPY --parents src/**/package.xml` globs from the context root, not through
+`scripts/src`. Only the build pass needs it: the launch pass already sets
+`ISAAC_ROS_WS=WORKSPACE`, so its `check_lfs_files` join is correct.
+
 ## Host `$HOME` isolation — CLI bashrc/dotfile leak workaround
 
 **Verified CLI behaviour (read from `/usr/lib/isaac-ros-cli/run_dev.py`):**
@@ -909,6 +984,7 @@ each constraint after making changes.
 | C10a | Build and launch MUST stay separate `isaac-ros activate` invocations: build with `--build-only`, never letting `activate` double as the launch. Both MUST use only public `isaac-ros activate` flags — no importing `isaac_ros_cli` Python modules and no invoking `/usr/lib/isaac-ros-cli/run_dev.py` directly, both of which are private surfaces that changed shape between CLI 2.3.0 and 2.4.0. |
 | C10b | `--build-only` MUST NOT be combined with `--use-cached-build-image` — `run_dev.py`'s `ensure_image_available()` returns immediately in that case, so the build silently no-ops and leaves `CACHED` stale. |
 | C10c | `scripts/run_dev.sh` and `scripts/launch.sh` MUST call `isaac_infra::require_cli_version` before any activate call: `--build-only`/`--start-only` need isaac-ros-cli >= 2.4.0, and without the guard an older CLI fails with an opaque click usage error. |
+| C10d | `isaac_infra::activate_build` MUST call `isaac_infra::mirror_workspace_for_lfs_check` before `isaac-ros activate` and `isaac_infra::unmirror_workspace_for_lfs_check` after it, preserving the CLI's exit status across the cleanup. The set of mirrored directories MUST be derived from `git lfs ls-files` run from the workspace **root** — never from a blanket `WORKSPACE/*/` glob, which would also mirror `build/`/`install/`/`log/` as symlinks that no `.gitignore` rule ending in `/` can match. Every mirrored directory MUST have a matching `scripts/<dir>` line in `.gitignore` (cleanup makes them transient, but an interrupted build leaves them behind). See "git-LFS false positive in the build pass". |
 | C11 | `config/dockerargs` MUST be read by `scripts/run_dev.sh`/`scripts/launch.sh` (via `scripts/lib/common.sh`'s `isaac_infra::build_docker_args_file`) and injected into `$DOCKER_ARGS_FILE` — never rely on the CLI to find a `scripts/.isaac_ros_dev-dockerargs` file, which this template does not maintain. |
 | C12 | The `CACHED_LOCAL`/global-tag-stamping logic MUST be implemented once in `scripts/lib/common.sh` (`isaac_infra::set_image_vars`, `isaac_infra::consistency_guard`, `isaac_infra::stamp_global_cache`) and used identically by both `scripts/run_dev.sh` and `scripts/launch.sh` — not duplicated inline. |
 | C13 | `scripts/.isaac-home/.config/isaac-ros-cli/config.yaml`, `scripts/.build_image_layers.yaml`, and `scripts/.isaac_ros_common-config` MUST all be generated artifacts (via `isaac_infra::render_cli_config`, `isaac_infra::render_build_image_layers`, and `isaac_infra::render_common_config` respectively), gitignored, never committed with project-specific content. |
