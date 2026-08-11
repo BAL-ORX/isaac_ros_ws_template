@@ -18,3 +18,13 @@ export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-1}"
 # This is necessary for CycloneDDS <SocketReceiveBufferSize min=10 />
 sysctl -w net.core.rmem_max=10485760
 sysctl -w net.core.rmem_default=10485760 
+
+# workspace-entrypoint.sh remaps the container user to the host's uid/gid on
+# every start, but its own `chown ${USERNAME}:${USERNAME} /home/${USERNAME}`
+# is NOT recursive. Any subdirectory created as root during the image build
+# (e.g. by an apt/pip step that happens to touch ~/.config or ~/.cache) stays
+# root-owned forever, even though the top-level home dir looks fine.
+# Recursively fixing ownership here, on every container start, makes sure
+# the runtime user can always write into its own dotdirs regardless of what
+# image layer created them.
+chown -R "${USERNAME}:${USERNAME}" "/home/${USERNAME}/.config" "/home/${USERNAME}/.cache" 2>/dev/null || true
