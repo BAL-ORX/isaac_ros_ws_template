@@ -36,15 +36,28 @@ RUN chmod +x /usr/local/bin/scripts/entrypoint_additions/*.sh 2>/dev/null || tru
 #    own namespace (rosdep-index/main), independent of any one platform, and
 #    is kept up to date automatically by scripts/package_registry.sh publish.
 # 2. The .debs themselves live in a per-platform namespace,
-#    <os_version>-<arch>/main (e.g. noble-amd64 today; a future Jetson/Jetpack
-#    platform would get its own <codename>-arm64 namespace alongside it).
+#    <os_version>-<arch>/main. Two exist: noble-amd64 (workstation) and
+#    noble-arm64 (Jetson) — same codename, since JetPack's userspace for Isaac
+#    ROS 4.5 is Ubuntu 24.04 too, so only the arch separates them.
 #    GitLab's Debian registry is disabled for the UZH's GitLab instance, so
 #    this uses apt's flat-repository format instead, pointed at that
 #    namespace's generated Packages/Packages.gz/Release index.
 #    See scripts/package_registry.sh (publish subcommand).
+#
+# Both deb lines are added on every platform, with no arch= option: a flat
+# repo has no binary-<arch>/ split, so each namespace serves one Packages file
+# whose stanzas carry their own Architecture: field, and apt simply ignores
+# the ones outside APT::Architectures. That keeps this layer arch-agnostic —
+# but it also means apt-get update (and hence this build) fails on EVERY
+# platform if EITHER namespace's Packages 404s. Never list a namespace here
+# before its first successful publish. See doc/ORX_PACKAGE_REGISTRY.md §1.
 RUN echo "yaml https://gitlab.uzh.ch/api/v4/projects/14021/packages/generic/rosdep-index/main/bal-orx.yaml" \
         >> /etc/ros/rosdep/sources.list.d/10-bal-orx.list \
+    # desktop packages (amd64)
     && echo "deb [trusted=yes] https://gitlab.uzh.ch/api/v4/projects/14021/packages/generic/noble-amd64/main/ ./" \
+        >> /etc/apt/sources.list.d/bal-orx.list \
+    # datahub / Jetson packages (arm64)
+    && echo "deb [trusted=yes] https://gitlab.uzh.ch/api/v4/projects/14021/packages/generic/noble-arm64/main/ ./" \
         >> /etc/apt/sources.list.d/bal-orx.list
 
 # rmw_cyclonedds_cpp is required by every project in this template.

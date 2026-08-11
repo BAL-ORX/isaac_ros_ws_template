@@ -28,6 +28,10 @@ scripts/                  — HIDDEN/IMMUTABLE: do not hand-edit, see scripts/NO
                            — real mechanism behind the three root wrappers + the deploy image build
   doctor.sh                — self-check: every structural and constraint check the
                              template documents, as a runnable script (exit 1 on drift)
+  package_registry.sh, lib/registry.sh
+                           — release/build/publish internal ORX ROS packages as .debs
+                             to the BAL-ORX rosdep registry. Standalone: not part of the
+                             container workflow above — see doc/ORX_PACKAGE_REGISTRY.md
   .isaac_ros_common-config, .build_image_layers.yaml, .isaac-home/.config/isaac-ros-cli/config.yaml
                            — GENERATED on every run_dev.sh/launch.sh invocation, gitignored
                              (.isaac_ros_common-config's search dirs are a fixed literal list —

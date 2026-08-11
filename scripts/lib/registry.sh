@@ -8,9 +8,11 @@ REGISTRY_API="https://gitlab.uzh.ch/api/v4/projects/${REGISTRY_PROJECT_ID}/packa
 REGISTRY_ROSDEP_KEY_FILE="bal-orx.yaml"
 
 # Per-platform apt-repo namespace: <os_version>-<arch>/main. Keeping the OS
-# codename and the architecture both in the namespace means a second platform
-# (e.g. Jetson/Jetpack, a different codename *and* arch) gets its own pool of
-# .debs and its own Packages/Packages.gz/Release without touching this one.
+# codename and the architecture both in the namespace means each platform gets
+# its own pool of .debs and its own Packages/Packages.gz/Release without
+# touching any other. Two exist today: noble-amd64 (workstation dev container)
+# and noble-arm64 (Jetson) — same codename, since JetPack's userspace for
+# Isaac ROS 4.5 is also Ubuntu 24.04, so the arch alone separates them.
 isaac_infra::registry_platform_url() {
     local os_version="$1" arch="$2"
     echo "${REGISTRY_API}/${os_version}-${arch}/main"
@@ -18,7 +20,11 @@ isaac_infra::registry_platform_url() {
 
 # bal-orx.yaml is not platform-specific (rosdep's yaml format already nests
 # package mappings under <os_name>/<os_version>), so it lives in its own
-# namespace, decoupled from any one platform's apt repo.
+# namespace, decoupled from any one platform's apt repo. Note there is no arch
+# level in that format: noble-amd64 and noble-arm64 publishes both write the
+# same ubuntu/noble entry, which is safe only because the debian package name
+# is arch-independent (the arch lives in the .deb filename and the Packages
+# stanza's Architecture: field). See doc/ORX_PACKAGE_REGISTRY.md §1 and §6.
 isaac_infra::registry_rosdep_url() {
     echo "${REGISTRY_API}/rosdep-index/main"
 }

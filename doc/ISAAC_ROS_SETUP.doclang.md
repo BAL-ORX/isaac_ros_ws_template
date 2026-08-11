@@ -123,10 +123,17 @@ WORKSPACE/
 │
 └── scripts/                    — HIDDEN, fixed mechanism (see scripts/NOEDIT.md)
     ├── lib/common.sh           ← GENERIC, shared helpers, never edit
+    ├── lib/registry.sh         ← GENERIC, rosdep/apt-registry helpers, never edit
     ├── run_dev.sh              ← GENERIC, real body of run_dev_orx.sh
     ├── launch.sh               ← GENERIC, real body of launch_orx.sh
     ├── build_package.sh        ← GENERIC, real body of build_package_orx.sh
     ├── deploy.sh                — build/push the standalone deploy image (invoked directly)
+    ├── doctor.sh                — executable form of @validation (invoked directly)
+    ├── package_registry.sh      — release/build/publish ORX .debs to the BAL-ORX
+    │                              rosdep registry (invoked directly; standalone —
+    │                              depends on nothing else in this template except
+    │                              lib/registry.sh. See doc/ORX_PACKAGE_REGISTRY.md)
+    ├── NOEDIT.md                — why nothing in this directory is hand-edited
     ├── .isaac_ros_common-config        — GENERATED on every invocation, gitignored
     │                                     (Dockerfile search dirs — a fixed literal list;
     │                                     the installed CLI does not glob-expand this array)
@@ -156,9 +163,40 @@ WORKSPACE/
 
 ## Baked project identity
 
-`config/docker/Dockerfile.orx` bakes `config/project.env`'s `PROJECT_NAME`
+`scripts/docker/Dockerfile.orx` bakes `config/project.env`'s `PROJECT_NAME`
 into the image as `$PROJECT_NAME` (exported from `/etc/bash.bashrc`, so it appears
 in every interactive shell).
+
+
+## The ORX package registry — apt/rosdep sources baked into the image
+
+`scripts/docker/Dockerfile.orx` also wires the image up to the BAL-ORX rosdep
+registry (`gitlab.uzh.ch/BAL-ORX/rosdep_registry`, project id `14021`), so
+that a project's own `package.xml` can `<depend>` on an internal ORX package
+and have the `rosdep install` further down that same layer resolve it. Two
+kinds of source are added, both fetched anonymously (the registry is public
+for reads):
+
+- one rosdep yaml source — `rosdep-index/main/bal-orx.yaml`, mapping each
+  rosdep key to its final `.deb` name; platform-independent.
+- one apt source **per platform** — flat repositories at
+  `<os_version>-<arch>/main/`. There are two: `noble-amd64` (this dev
+  container) and `noble-arm64` (the Jetson/datahub). Both codenames are
+  `noble` because JetPack's userspace for Isaac ROS 4.5 is Ubuntu 24.04 too,
+  so the platforms are separated by architecture alone.
+
+Both `deb` lines are added unconditionally on every platform. A flat repo has
+no `binary-<arch>/` split, so each namespace serves a single `Packages` file
+whose stanzas carry their own `Architecture:` field, and apt discards the ones
+outside `APT::Architectures` — which keeps this layer arch-agnostic with no
+`arch=` option and no Jetson-specific Dockerfile layer. The cost is that
+`apt-get update`, and therefore the image build, fails on **every** platform if
+**either** namespace's `Packages` 404s.
+
+Publishing into the registry is a separate concern, handled by
+`scripts/package_registry.sh` and documented in full in
+`doc/ORX_PACKAGE_REGISTRY.md`; that script is standalone and is never invoked
+by the image build.
 
 
 ## Entrypoint additions
@@ -933,7 +971,8 @@ Save as `run_dev_<SUFFIX>.sh`; equivalent wrappers for `launch_<SUFFIX>.sh` →
 ## Step 9 — Verify `scripts/` is untouched
 
 Everything under `scripts/` (`run_dev.sh`, `launch.sh`, `build_package.sh`,
-`deploy.sh`, `lib/common.sh`, `docker/Dockerfile.orx`,
+`deploy.sh`, `doctor.sh`, `package_registry.sh`, `lib/common.sh`,
+`lib/registry.sh`, `docker/Dockerfile.orx`,
 `docker/Dockerfile.deploy`, `TEMPLATE_VERSION`) ships with the template
 unmodified — note `.isaac_ros_common-config`,
 `.build_image_layers.yaml`, and `.isaac-ros-cli/config.yaml` are all
