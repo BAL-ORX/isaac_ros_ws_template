@@ -117,6 +117,14 @@ This calls `isaac-ros activate --build-only --build-local`, builds all layers in
 - Tags the result as `cached_isaac_run_dev_image_local:latest` (used locally).
 - Tags it as `<REGISTRY>/<PROJECT_NAME>:dev` so it can be pushed to the registry.
 
+**If the build fails**, the script stops and says so:
+
+```
+[isaac-infra] ERROR: the image build for '<PROJECT_NAME>' failed — no image was produced.
+```
+
+No container is started. This matters because `cached_isaac_run_dev_image_local:latest` is machine-global: without the check, a failed build would leave it pointing at the last image *any* project built successfully on this host, and you would land in that project's environment instead of your own. If you are ever unsure which environment a shell is in, `echo $PROJECT_NAME` inside the container is the answer.
+
 To publish to the registry after a local build:
 
 ```bash

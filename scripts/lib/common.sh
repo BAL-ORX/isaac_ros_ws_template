@@ -181,20 +181,87 @@ isaac_infra::unmirror_workspace_for_lfs_check() {
     return 0
 }
 
+# ── `isaac-ros activate` never reports failure ───────────────────────────────
+# The CLI swallows the build's exit status: commands/activate/docker.py's
+# activate_docker() delegates to run_dev.py with `subprocess.run(cmd,
+# check=False)` and returns None, so click always exits 0 — even though
+# run_dev.py itself does exit 1 on a failed build ("Error: Failed to build or
+# pull image ..."). `set -e` in the callers therefore cannot see a build
+# failure, and they would sail straight on to the launch pass.
+#
+# That is worse than a missing error message. On the failure path run_dev.py
+# exits BEFORE touching the global $CACHED tag, which is left pointing at
+# whatever image the last SUCCESSFUL build on this machine produced — quite
+# possibly a different project's. run_dev.sh would then tag that foreign image
+# as this project's CACHED_LOCAL and DEV_IMAGE and drop the user into an
+# unrelated environment, with only $PROJECT_NAME inside the container to hint
+# that anything is wrong.
+#
+# The signal we recover is $CACHED itself. Every success path in run_dev.py's
+# ensure_image_available() goes through make_docker_image_available(), which
+# does `docker rmi $CACHED` followed by `docker tag <resolved image> $CACHED`;
+# the failure path does neither. So if we clear $CACHED ourselves first, its
+# presence afterwards is an exact success/failure discriminator.
+#
+# Comparing $CACHED's image ID across the build would NOT work in its place: a
+# fully cache-hit rebuild legitimately reproduces the previous image ID, so an
+# unchanged ID cannot be read as failure.
+#
+# Clearing $CACHED is safe. It is a transient stamp, never an authoritative
+# reference — isaac_infra::stamp_global_cache rewrites it before every launch
+# and run_dev.py rewrites it on every successful build, while the image it
+# names is owned by some project's CACHED_LOCAL/DEV_IMAGE tags, which removing
+# one tag does not touch. Nor does it cost anything on the rebuild: Docker's
+# layer cache is keyed by content, not by this tag.
+isaac_infra::clear_global_cache() {
+    docker rmi "${CACHED}" &>/dev/null || true
+}
+
 # Phase 1 — build/pull the image, WITHOUT starting a container. --build-only is
 # what lets every caller fall through to isaac_infra::activate_start afterwards
 # instead of letting `activate` double as the launch. Extra args are forwarded.
+#
+# Returns non-zero if the build did not produce an image, so that callers under
+# `set -e` abort instead of launching a stale one — see the comment block above.
 #
 # MUST NOT be combined with --use-cached-build-image: run_dev.py's
 # ensure_image_available() returns immediately in that case, so the build would
 # silently no-op and leave $CACHED pointing at a stale image.
 isaac_infra::activate_build() {
     local rc=0
+
+    # Clear the global stamp so that its presence afterwards means "this build
+    # pass produced an image". Verified rather than assumed: `docker rmi` on a
+    # tag fails if it is the image's last reference and a container still holds
+    # it, and silently keeping a stale $CACHED here would put us right back at
+    # the bug this guards against.
+    isaac_infra::clear_global_cache
+    local stale_cache=false
+    if docker image inspect "${CACHED}" &>/dev/null; then
+        stale_cache=true
+        echo "[isaac-infra] WARNING: could not clear the global '${CACHED}' tag; a failed build may go undetected." >&2
+    fi
+
     isaac_infra::mirror_workspace_for_lfs_check
     ISAAC_ROS_WS="${WORKSPACE}/scripts" \
         isaac-ros activate --build-only "$@" || rc=$?
     isaac_infra::unmirror_workspace_for_lfs_check
-    return "${rc}"
+
+    # Kept for the day the CLI stops passing check=False; today it is always 0.
+    if ((rc != 0)); then
+        echo "[isaac-infra] ERROR: 'isaac-ros activate --build-only' failed (exit ${rc})." >&2
+        return "${rc}"
+    fi
+
+    if [[ "${stale_cache}" == false ]] && ! docker image inspect "${CACHED}" &>/dev/null; then
+        echo "[isaac-infra] ERROR: the image build for '${PROJECT_NAME}' failed — no image was produced." >&2
+        echo "[isaac-infra] The build log is above; the usual cause is an error in config/docker/Dockerfile.project." >&2
+        echo "[isaac-infra] Aborting rather than starting a container, which would run whichever image" >&2
+        echo "[isaac-infra] the last successful build on this machine left behind — possibly another project's." >&2
+        return 1
+    fi
+
+    return 0
 }
 
 # Phase 2 — start (or attach to) the container, with the workspace ROOT mounted.

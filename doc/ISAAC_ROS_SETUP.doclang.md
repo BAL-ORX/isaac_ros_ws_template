@@ -645,6 +645,61 @@ so, both in `CACHE_FROM_REGISTRY_NAMES` (`scripts/lib/common.sh`):
   where `DEV_IMAGE`/`CACHED_LOCAL` are pulled from; that's a separate,
   unrelated mechanism in `scripts/run_dev.sh`/`scripts/lib/common.sh`.
 
+## Build failures are invisible to the caller — the `$CACHED` probe
+
+The bugs tabulated above are noise that does not fail the build. This one is
+the opposite: a build that genuinely failed is reported to the caller as a
+success.
+
+`commands/activate/docker.py`'s `activate_docker()` delegates to `run_dev.py`
+with `subprocess.run(cmd, check=False)` and returns `None`, so **`isaac-ros
+activate` always exits 0** — even though `run_dev.py` itself exits 1 on a
+failed build (`Error: Failed to build or pull image ...`). `set -euo pipefail`
+in `scripts/run_dev.sh` cannot see it. There is no flag to turn this off, and
+reading the status any other way would mean invoking `run_dev.py` directly,
+which C10a forbids.
+
+Left unhandled this is not merely a missing error message. On the failure path
+`run_dev.py` exits *before* touching the machine-global `$CACHED` tag, so
+`$CACHED` still names whatever image the last **successful** build on this host
+produced — quite possibly a different project's. `scripts/run_dev.sh` would
+then tag that foreign image as this project's `CACHED_LOCAL` and `DEV_IMAGE`
+and start a container from it, and the only symptom the user gets is the baked
+`$PROJECT_NAME` (see "Baked project identity") naming someone else's project.
+
+**The probe.** `$CACHED` is also the signal that recovers the real status.
+Every success path in `run_dev.py`'s `ensure_image_available()` runs through
+`make_docker_image_available()`, which does `docker rmi $CACHED` and then
+`docker tag <resolved image> $CACHED`; the failure path does neither. So
+`isaac_infra::activate_build` clears `$CACHED` itself before the CLI call, and
+treats its absence afterwards as the build having failed.
+
+Two things this deliberately does *not* do:
+
+- **It does not compare `$CACHED`'s image ID across the build.** A fully
+  cache-hit rebuild legitimately reproduces the previous image ID, so an
+  unchanged ID cannot be read as failure.
+- **It does not assume the clear succeeded.** `docker rmi` on a tag fails if it
+  is the image's last reference and a container still holds it. If `$CACHED`
+  survives the clear, the probe would report a false success on the next
+  failed build, so `activate_build` re-inspects, warns that detection is
+  degraded for this run, and skips the check rather than reporting a build
+  failure that did not happen.
+
+Clearing `$CACHED` is safe: it is a transient stamp, never an authoritative
+reference (`isaac_infra::stamp_global_cache` rewrites it before every launch,
+`run_dev.py` rewrites it on every successful build), the image it names is
+owned by some project's `CACHED_LOCAL`/`DEV_IMAGE` tags which removing one tag
+does not touch, and Docker's layer cache is keyed by content rather than by
+this tag, so the following rebuild is no slower.
+
+**The launch pass has the same hole, and is left alone.** `isaac-ros activate
+--start-only` swallows its status identically, but `isaac_infra::activate_start
+--exec` replaces the shell, so there is no "afterwards" in which to probe, and
+the failure mode is benign by comparison — no container starts and `run_dev.py`
+prints its own error. `scripts/launch.sh`, which does not use `--exec`, catches
+it anyway: the `docker exec` that follows fails on the missing container.
+
 ## Multi-project cache — design
 
 `cached_isaac_run_dev_image_local:latest` is a **machine-global** Docker tag.
@@ -1024,6 +1079,7 @@ each constraint after making changes.
 | C10b | `--build-only` MUST NOT be combined with `--use-cached-build-image` — `run_dev.py`'s `ensure_image_available()` returns immediately in that case, so the build silently no-ops and leaves `CACHED` stale. |
 | C10c | `scripts/run_dev.sh` and `scripts/launch.sh` MUST call `isaac_infra::require_cli_version` before any activate call: `--build-only`/`--start-only` need isaac-ros-cli >= 2.4.0, and without the guard an older CLI fails with an opaque click usage error. |
 | C10d | `isaac_infra::activate_build` MUST call `isaac_infra::mirror_workspace_for_lfs_check` before `isaac-ros activate` and `isaac_infra::unmirror_workspace_for_lfs_check` after it, preserving the CLI's exit status across the cleanup. The set of mirrored directories MUST be derived from `git lfs ls-files` run from the workspace **root** — never from a blanket `WORKSPACE/*/` glob, which would also mirror `build/`/`install/`/`log/` as symlinks that no `.gitignore` rule ending in `/` can match. Every mirrored directory MUST have a matching `scripts/<dir>` line in `.gitignore` (cleanup makes them transient, but an interrupted build leaves them behind). See "git-LFS false positive in the build pass". |
+| C10e | `isaac_infra::activate_build` MUST NOT treat `isaac-ros activate`'s exit status as the build's verdict — the CLI swallows it and always exits 0 (see "Build failures are invisible to the caller"). It MUST instead clear the global `CACHED` tag before the CLI call and verify the tag exists afterwards, returning non-zero when it does not, so that callers under `set -e` abort. A failed build MUST NOT reach any `docker tag "${CACHED}" ...` in `scripts/run_dev.sh`, which would stamp another project's image as this project's `CACHED_LOCAL`/`DEV_IMAGE`. |
 | C11 | `config/dockerargs` MUST be read by `scripts/run_dev.sh`/`scripts/launch.sh` (via `scripts/lib/common.sh`'s `isaac_infra::build_docker_args_file`) and injected into `$DOCKER_ARGS_FILE` — never rely on the CLI to find a `scripts/.isaac_ros_dev-dockerargs` file, which this template does not maintain. |
 | C12 | The `CACHED_LOCAL`/global-tag-stamping logic MUST be implemented once in `scripts/lib/common.sh` (`isaac_infra::set_image_vars`, `isaac_infra::consistency_guard`, `isaac_infra::stamp_global_cache`) and used identically by both `scripts/run_dev.sh` and `scripts/launch.sh` — not duplicated inline. |
 | C13 | `scripts/.isaac-home/.config/isaac-ros-cli/config.yaml`, `scripts/.build_image_layers.yaml`, and `scripts/.isaac_ros_common-config` MUST all be generated artifacts (via `isaac_infra::render_cli_config`, `isaac_infra::render_build_image_layers`, and `isaac_infra::render_common_config` respectively), gitignored, never committed with project-specific content. |

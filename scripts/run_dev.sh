@@ -60,6 +60,13 @@ export HOME="$(isaac_infra::isolated_home)"
 #   3. Pull from registry   → pull DEV_IMAGE, tag as CACHED_LOCAL.
 #   4. Pull failed          → fall back to a local build (same as --rebuild).
 #
+# A failed build aborts the script here, under `set -e`, before any of the
+# `docker tag "${CACHED}" ...` lines below can run. That matters because
+# `isaac-ros activate` exits 0 even when the build failed, leaving $CACHED
+# pointing at some other project's image; isaac_infra::activate_build recovers
+# the real status and reports it — see the comment block above it in
+# lib/common.sh.
+#
 # NB: `--build-only` (via isaac_infra::activate_build) keeps `activate` from also
 # launching a container, so every path below falls through to the single launch
 # at the end of this script. That separation is mandatory, not cosmetic: the

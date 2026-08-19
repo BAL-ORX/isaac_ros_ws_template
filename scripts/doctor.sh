@@ -361,6 +361,46 @@ check_C10d() {
     return 0
 }
 
+check_C10e() {
+    code_only scripts/lib/common.sh | grep -q '^isaac_infra::clear_global_cache()' \
+        || fail "isaac_infra::clear_global_cache is not defined in common.sh"
+
+    # `isaac-ros activate` always exits 0, so the verdict has to come from the
+    # global cache tag: clear it before the CLI call, probe it after.
+    local body n_clear n_activate n_probe n_abort
+    body="$(code_only scripts/lib/common.sh | sed -n '/^isaac_infra::activate_build()/,/^}/p')"
+    n_clear="$(grep -n 'isaac_infra::clear_global_cache' <<<"${body}" | head -1 | cut -d: -f1)"
+    n_activate="$(grep -n 'isaac-ros activate' <<<"${body}" | head -1 | cut -d: -f1)"
+    n_probe="$(grep -n 'docker image inspect "${CACHED}"' <<<"${body}" | tail -1 | cut -d: -f1)"
+    n_abort="$(grep -n 'return 1' <<<"${body}" | tail -1 | cut -d: -f1)"
+
+    if [[ -z "${n_clear}" ]]; then
+        fail "activate_build does not clear the global cache tag before building"
+    elif [[ -n "${n_activate}" && "${n_clear}" -gt "${n_activate}" ]]; then
+        fail "activate_build clears the global cache tag after the CLI call, defeating the probe"
+    fi
+
+    if [[ -z "${n_probe}" ]]; then
+        fail "activate_build never re-inspects the global cache tag, so a failed build looks like a success"
+    elif [[ -n "${n_activate}" && "${n_probe}" -lt "${n_activate}" ]]; then
+        fail "activate_build probes the global cache tag before the CLI call, too early to be a verdict"
+    fi
+
+    [[ -n "${n_abort}" && -n "${n_activate}" && "${n_abort}" -gt "${n_activate}" ]] \
+        || fail "activate_build has no post-build failure return, so callers cannot abort"
+
+    # An untested call is what lets `set -e` fire. `if activate_build`,
+    # `activate_build || true` and friends would silently restore the old bug.
+    grep -q '^set -euo pipefail' scripts/run_dev.sh \
+        || fail "scripts/run_dev.sh does not use 'set -euo pipefail'; a failed build would not abort it"
+    local line
+    while read -r line; do
+        [[ "${line}" =~ (^|[[:space:]])(if|elif|while|until|!)[[:space:]]|\|\||\&\& ]] \
+            && fail "scripts/run_dev.sh tests activate_build's status, so set -e cannot abort on it: ${line}"
+    done < <(code_only scripts/run_dev.sh | grep 'isaac_infra::activate_build' | sed 's/^[[:space:]]*//')
+    return 0
+}
+
 check_C11() {
     local f
     for f in scripts/run_dev.sh scripts/launch.sh; do
@@ -588,6 +628,7 @@ CHECKS=(
     "C10b|--build-only never pairs with --use-cached-build-image"
     "C10c|CLI version guarded before any activate"
     "C10d|git-LFS mirror wraps the build pass"
+    "C10e|failed builds abort instead of launching a stale image"
     "C11|dockerargs injected via the shared builder"
     "C12|cache-tag logic centralised in common.sh"
     "C13|generated CLI configs are gitignored"
