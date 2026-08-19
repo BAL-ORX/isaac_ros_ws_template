@@ -27,4 +27,4 @@ sysctl -w net.core.rmem_default=10485760
 # Recursively fixing ownership here, on every container start, makes sure
 # the runtime user can always write into its own dotdirs regardless of what
 # image layer created them.
-chown -R "${USERNAME}:${USERNAME}" "/home/${USERNAME}/.config" "/home/${USERNAME}/.cache" 2>/dev/null || true
+chown -R "${USERNAME}:${USERNAME}" "/home/${USERNAME}" 2>/dev/null || true
