@@ -27,6 +27,15 @@ xterm*|rxvt*)
     ;;
 esac" >> ~/.bashrc
 
+# Echo the template version.
+echo "
+# Check that the project name has been set
+if [ -n \"\${TEMPLATE_VERSION:-}\" ]; then
+  echo -e \"\e[2mRunning container with TEMPLATE_VERSION \${TEMPLATE_VERSION}\e[0m\"
+else
+  echo -e \"\e[01;31mERROR: \e[00;31mTEMPLATE_VERSION is not set\e[0m\"
+fi" >> ~/.bashrc
+
 # Source ROS 
 echo "
 # Source ROS underlay and workspace

@@ -74,6 +74,14 @@ RUN . /tmp/project.env \
     && echo "export PROJECT_NAME=\"${PROJECT_NAME}\"" >> /etc/bash.bashrc \
     && rm /tmp/project.env
 
+# Bake this project's template version into the image as $TEMPLATE_VERSION, so a
+# container can always be identified — useful when there are frequent update to
+# the template.
+COPY scripts/TEMPLATE_VERSION /tmp/TEMPLATE_VERSION
+RUN TEMPLATE_VERSION=$(cat /tmp/TEMPLATE_VERSION) \
+    && echo "export TEMPLATE_VERSION=\"${TEMPLATE_VERSION}\"" >> /etc/bash.bashrc \
+    && rm /tmp/TEMPLATE_VERSION
+
 # Pre-install all rosdep dependencies from src/ so colcon build doesn't need a
 # network call. Only package.xml files are copied here — source changes don't
 # bust this cache layer.
