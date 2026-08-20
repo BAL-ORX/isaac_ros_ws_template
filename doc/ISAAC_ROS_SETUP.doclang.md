@@ -54,31 +54,13 @@ is what keeps `scripts/.build_image_layers.yaml` and
 the generated CLI config project-independent (the latter is fully
 generated, never hand-edited at all — see @architecture).
 
-## Runtime identity of this specific project
-
-The following values are specific to this project. When adapting to a new
-project, all of these change — but only in `config/project.env`, never in
-`scripts/`.
-
-| Variable | Current value |
-|----------|--------------|
-| PROJECT_NAME | `data_annotator` |
-| REGISTRY | `cr.gitlab.uzh.ch/bal-orx` |
-| LAUNCH_PKG | `data_annotator` |
-| LAUNCH_FILE | `orx_data_annotator.launch.py` |
-| DEPLOY_TAG | `deploy` |
-| container_name | `${PROJECT_NAME}_dev_container` (generated, not stored as a literal) |
-| IMAGE_KEY (custom layers) | `orx`, `project` — fixed names, never project-specific |
-
-
 # @vocabulary
 
 | Term | Definition |
 |------|-----------|
 | `WORKSPACE` | Absolute path of the repository root on the host machine. |
 | `IMAGE_KEY` | Short string identifying a Docker layer; must match the suffix of `Dockerfile.<IMAGE_KEY>`. Two keys are always fixed: `orx` (generic, `scripts/docker/Dockerfile.orx`) and `project` (project-specific, `config/docker/Dockerfile.project`). Beyond those, additional keys are **auto-discovered**, not hand-listed — see @architecture's "Layer discovery" section. |
-| `PROJECT_NAME` | Kebab/snake-ish name used for the Docker registry image tag. Example: `my-robot-driver`. |
-| `PROJECT` | In-container env var baked from `PROJECT_NAME` by `config/docker/Dockerfile.project` (exported in `/etc/bash.bashrc`) — lets a shell/terminal identify which project's dev container it's in, e.g. when several are running in parallel. Not stored in `config/project.env` itself; derived at image build time. |
+| `PROJECT_NAME` | snake-case name used for the Docker registry image tag. Example: `my_robot_driver`, baked into container by `scripts/docker/Dockerfile.orx` (exported in `/etc/bash.bashrc`) — lets a shell/terminal identify which project's dev container it's in, e.g. when several are running in parallel.|
 | `REGISTRY` | Container registry prefix. Example: `registry.example.com/my-org`. |
 | `LAUNCH_PKG` | ROS 2 package name that contains the default launch file. |
 | `LAUNCH_FILE` | Default `.launch.py` file inside `LAUNCH_PKG`. |
@@ -490,7 +472,7 @@ Dockerfile resolution, and the identical image hash.
 
 **Verified by reading `/usr/lib/isaac-ros-cli/run_dev.py`, by bisecting git-lfs
 releases against this repository, and by reproducing the failure end-to-end on
-an affected host.** Symptom: `./run_dev_<SUFFIX>.sh` aborts during the build
+an affected host.** Symptom: `./run_dev_orx.sh` aborts during the build
 pass with
 
 ```
@@ -910,8 +892,6 @@ ask the user.
 | `LAUNCH_PKG` | ROS 2 package name. Infer from `src/*/package.xml` where `<exec_depend>` suggests a node. |
 | `LAUNCH_FILE` | Default launch file. Infer from `src/*/launch/*.launch.py`, or ask. |
 | `DEPLOY_TAG` | Tag suffix for the standalone deploy image. Default `deploy` unless asked otherwise. |
-| `NIC` | Run `ip link show` and ask user to confirm which interface to use. |
-| `SUFFIX` | Naming suffix for the root wrapper scripts (e.g. `orx`). Ask the user. |
 
 Note: there is no `IMAGE_KEY`/`CONTAINER_NAME` to resolve — both are fixed by
 this template (`orx`/`project` keys; container name generated from
@@ -921,10 +901,9 @@ this template (`orx`/`project` keys; container name generated from
 
 ```bash
 which isaac-ros          # must succeed
-ls src/*/package.xml     # must find at least one package
 ```
 
-If either fails, report and stop.
+If any fail, report and stop.
 
 ## Step 3 — Create `config/project.env`
 
@@ -938,7 +917,7 @@ DEPLOY_TAG="<DEPLOY_TAG>"
 
 ## Step 4 — Create `config/docker/Dockerfile.project`
 
-1. Scan `src/*/package.xml` for `<depend>`, `<build_depend>`, `<exec_depend>`.
+1. Add any necessary package that is not already part of a `src/*/package.xml`.
 2. Map each to a `ros-jazzy-*` apt package where available.
 3. Do NOT install `ros-jazzy-rmw-cyclonedds-cpp` here — it's already in
    `scripts/docker/Dockerfile.orx`.
@@ -956,36 +935,7 @@ FROM ${BASE_IMAGE}
 #     && rm -rf /var/lib/apt/lists/*
 ```
 
-## Step 5 — Create `config/cyclone_profile.xml`
-
-```xml
-<CycloneDDS xmlns="https://cdds.io/config"
-            xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-            xsi:schemaLocation="https://cdds.io/config https://raw.githubusercontent.com/eclipse-cyclonedds/cyclonedds/master/etc/cyclonedds.xsd">
-    <Domain id="any">
-        <General>
-            <Interfaces>
-                <NetworkInterface name="<NIC>" multicast="true" />
-            </Interfaces>
-            <AllowMulticast>true</AllowMulticast>
-            <EnableMulticastLoopback>true</EnableMulticastLoopback>
-            <MaxMessageSize>65500B</MaxMessageSize>
-        </General>
-        <Internal>
-            <SocketReceiveBufferSize min="10MB"/>
-            <Watermarks>
-                <WhcHigh>500kB</WhcHigh>
-            </Watermarks>
-        </Internal>
-        <Discovery>
-            <ParticipantIndex>auto</ParticipantIndex>
-            <MaxAutoParticipantIndex>100</MaxAutoParticipantIndex>
-        </Discovery>
-    </Domain>
-</CycloneDDS>
-```
-
-## Step 6 — Create `config/dockerargs`
+## Step 5 — Create `config/dockerargs`
 
 ```
 --privileged
@@ -1000,7 +950,7 @@ Rules:
 - Comments (lines starting with `#`) and blank lines are stripped by `grep`
   before injection; they are safe to include for documentation.
 
-## Step 7 — Create `.dockerignore` at workspace root
+## Step 6 — Create `.dockerignore` at workspace root
 
 ```
 build/
@@ -1013,17 +963,17 @@ Required because the workspace root is the Docker build context for both the
 `project` layer and the standalone deploy image. Without this, colcon
 artifacts (~GB) are sent to the Docker daemon on every build.
 
-## Step 8 — Create the three root wrappers
+## Step 7 — Create the three root wrappers
 
 ```bash
 #!/usr/bin/env bash
 exec "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scripts/run_dev.sh" "$@"
 ```
-Save as `run_dev_<SUFFIX>.sh`; equivalent wrappers for `launch_<SUFFIX>.sh` →
-`scripts/launch.sh` and `build_package_<SUFFIX>.sh` → `scripts/build_package.sh`.
+Save as `run_dev_orx.sh`; equivalent wrappers for `launch_orx.sh` →
+`scripts/launch.sh` and `build_package_orx.sh` → `scripts/build_package.sh`.
 `chmod +x` all three.
 
-## Step 9 — Verify `scripts/` is untouched
+## Step 8 — Verify `scripts/` is untouched
 
 Everything under `scripts/` (`run_dev.sh`, `launch.sh`, `build_package.sh`,
 `deploy.sh`, `doctor.sh`, `package_registry.sh`, `lib/common.sh`,
@@ -1036,11 +986,11 @@ part of this check. If any of these need to change to support a new
 project, that is a sign the change belongs in `config/` instead — stop and
 reconsider before editing `scripts/`.
 
-## Step 10 (optional) — Add a vendor layer
+## Step 9 (optional) — Add a vendor layer
 
 Only needed for complex projects. No edits to `scripts/` required — vendor
 layers are picked up automatically by `isaac_infra::discover_image_keys` on
-the next `run_dev_<SUFFIX>.sh`/`launch_<SUFFIX>.sh` invocation.
+the next `run_dev_orx.sh`/`launch_orx.sh` invocation.
 
 - Add `config/docker/Dockerfile.<key>` (e.g. ZED SDK), plus any auxiliary
   assets it needs as siblings under `config/docker/` (its build context
@@ -1053,7 +1003,7 @@ the next `run_dev_<SUFFIX>.sh`/`launch_<SUFFIX>.sh` invocation.
   copied) into `config/docker/`, since build context stays `config/docker/`
   itself.
 
-After adding either, run `./run_dev_<SUFFIX>.sh --rebuild` and confirm the new
+After adding either, run `./run_dev_orx.sh --rebuild` and confirm the new
 key appears in `scripts/.build_image_layers.yaml`'s `image_key_order` and
 the generated CLI config's `additional_image_keys`.
 
@@ -1127,4 +1077,4 @@ Two groups of checks cannot be purely mechanical, and say so when they run:
 | Check | Why it reports `skip` |
 |-------|----------------------|
 | C9 | A downstream property. After a template sync, verify by hand with `git diff template/main -- scripts/`. |
-| C5, C6, C14, C16 | These compare generated artifacts, so they stay skipped until `./run_dev_<SUFFIX>.sh` has been run once. |
+| C5, C6, C14, C16 | These compare generated artifacts, so they stay skipped until `./run_dev_orx.sh` has been run once. |

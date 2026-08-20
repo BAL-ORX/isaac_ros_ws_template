@@ -29,9 +29,8 @@ config/
   `LAUNCH_FILE`, `DEPLOY_TAG` here. This is the only file every new project
   must edit.
 
-- **`cyclone_profile.xml`** — CycloneDDS config used by default. Edit
-  `<NetworkInterface name="...">` to match the host NIC (`ip link` to find
-  it). Can be overridden per-host without editing this file by setting
+- **`cyclone_profile.xml`** — CycloneDDS config used by default. Can be 
+  overridden per-host without editing this file by setting 
   `CYCLONEDDS_PROFILE=/path/to/other.xml` before running `run_dev_orx.sh`/
   `launch_orx.sh`.
 

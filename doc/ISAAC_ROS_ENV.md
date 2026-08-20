@@ -413,7 +413,7 @@ Add the template repo as a second remote and merge its history in:
 ```bash
 git remote add template <TEMPLATE_REPOSITORY_URL>
 git fetch template
-git merge template/main --allow-unrelated-histories
+git merge template/template/main --allow-unrelated-histories
 ```
 
 Because everything under `scripts/` is identical across every project using

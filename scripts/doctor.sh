@@ -93,14 +93,6 @@ code_only() { grep -vE '^[[:space:]]*#' "$@"; }
 in_git()  { git rev-parse --is-inside-work-tree &>/dev/null; }
 ignored() { git check-ignore -q "$1"; }
 
-# Root wrapper suffix (the `orx` in run_dev_orx.sh), discovered not assumed.
-SUFFIX=""
-for _f in run_dev_*.sh; do
-    [[ -f "${_f}" ]] || continue
-    SUFFIX="${_f#run_dev_}"; SUFFIX="${SUFFIX%.sh}"; break
-done
-unset _f
-
 # Every Dockerfile the template builds from, for the "only here" constraints.
 ALL_DOCKERFILES=()
 for _f in scripts/docker/Dockerfile.* config/docker/Dockerfile.*; do
@@ -119,12 +111,8 @@ check_files() {
         scripts/docker/Dockerfile.orx scripts/docker/Dockerfile.deploy
         scripts/NOEDIT.md scripts/TEMPLATE_VERSION
         scripts/entrypoint_additions/README.md
+        run_dev_orx.sh launch_orx.sh build_package_orx.sh
     )
-    if [[ -z "${SUFFIX}" ]]; then
-        fail "no root wrapper matching run_dev_*.sh — cannot determine the suffix"
-    else
-        required+=("run_dev_${SUFFIX}.sh" "launch_${SUFFIX}.sh" "build_package_${SUFFIX}.sh")
-    fi
     local f
     for f in "${required[@]}"; do
         [[ -f "${f}" ]] || fail "missing: ${f}"
@@ -133,9 +121,7 @@ check_files() {
 
 executable_scripts() {
     printf '%s\n' scripts/run_dev.sh scripts/launch.sh scripts/build_package.sh \
-        scripts/deploy.sh scripts/doctor.sh
-    [[ -n "${SUFFIX}" ]] && printf '%s\n' \
-        "run_dev_${SUFFIX}.sh" "launch_${SUFFIX}.sh" "build_package_${SUFFIX}.sh"
+        scripts/deploy.sh scripts/doctor.sh run_dev_orx.sh launch_orx.sh build_package_orx.sh
 }
 
 check_exec() {
@@ -210,7 +196,7 @@ check_C5() {
     local layers="scripts/.build_image_layers.yaml"
     local cli="scripts/.isaac-home/.config/isaac-ros-cli/config.yaml"
     if [[ ! -f "${layers}" || ! -f "${cli}" ]]; then
-        skip "key sync not compared: run ./run_dev_${SUFFIX:-<SUFFIX>}.sh once to generate both configs"
+        skip "key sync not compared: run ./run_dev_orx.sh once to generate both configs"
         return 0
     fi
     local from_layers from_cli
@@ -232,7 +218,7 @@ check_C6() {
     # Vendor keys must NOT get an override, so they default to config/docker/.
     local layers="scripts/.build_image_layers.yaml"
     if [[ ! -f "${layers}" ]]; then
-        skip "generated overrides not inspected: run ./run_dev_${SUFFIX:-<SUFFIX>}.sh once"
+        skip "generated overrides not inspected: run ./run_dev_orx.sh once"
         return 0
     fi
     local key
@@ -452,7 +438,7 @@ check_C15() {
 
 check_C16() {
     local layers="scripts/.build_image_layers.yaml"
-    [[ -f "${layers}" ]] || { skip "run ./run_dev_${SUFFIX:-<SUFFIX>}.sh once to generate it"; return 0; }
+    [[ -f "${layers}" ]] || { skip "run ./run_dev_orx.sh once to generate it"; return 0; }
     local n
     n="$(awk '/^image_key_order:/{f=1;next} f&&/^ *- /{c++;next} f&&!/^ *- /{exit} END{print c+0}' "${layers}")"
     [[ "${n}" == "1" ]] \
