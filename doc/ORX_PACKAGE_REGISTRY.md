@@ -72,22 +72,38 @@ its own. Two consequences follow, both real:
 ### The consumer side
 
 `Dockerfile.orx` (`scripts/docker/Dockerfile.orx`) is the consumer: it adds
-`bal-orx.yaml` to rosdep's sources and **both** platform namespaces to apt's
-sources, all fetched anonymously.
+`bal-orx.yaml` to rosdep's sources, and mirrors the platform namespace matching
+`dpkg --print-architecture` into `/opt/orx-repo`, which it then hands to apt as
+`deb [trusted=yes] file:///opt/orx-repo ./`. Everything is fetched anonymously.
 
-Both `deb` lines are unconditional — there is deliberately no arch-conditional
-layer and no `arch=` option. In a flat repository there is no `binary-<arch>/`
-split: each namespace serves one `Packages` file whose every stanza carries
-its own `Architecture:` field, and apt only instantiates packages whose
-architecture is in `APT::Architectures` (the native arch, plus any added with
-`dpkg --add-architecture`). The foreign namespace is thus downloaded, parsed,
-and discarded — a few kB of text, and correct on both platforms from one
-Dockerfile.
+**apt cannot read this registry directly.** UZH's GitLab answers
+package-registry downloads with a `303` to object storage, and that response
+carries `Last-Modified: 0`. That is not a valid HTTP-date, so apt's header
+parser aborts the fetch:
 
-**The two lines are coupled, though:** `apt-get update` fails, and with it the
-whole image build, if *either* `Packages` 404s — on both platforms, not just
-the affected one. Never list a namespace in `Dockerfile.orx` before its first
-successful publish, and never delete or rename one that is still listed.
+```
+Err:3 https://gitlab.uzh.ch/api/v4/.../noble-amd64/main ./ Packages
+  Unknown date format Bad header data
+```
+
+The error is only ever a warning to `apt-get update`, which still exits 0, so
+an image build gets all the way to `rosdep install` before failing with
+`Unable to locate package ros-jazzy-orx-*`. curl, `wget` and Python's `urllib`
+all accept the header — only apt is strict — which is why `rosdep update` and
+`scripts/lib/registry.sh` are unaffected, and why mirroring with curl first is
+a sufficient workaround. This is a server-side bug; once it is fixed,
+`Dockerfile.orx` can go back to a plain `deb https://...` source.
+
+Because the mirror is per-platform, only the namespace being built is fetched.
+A namespace that does not exist yet breaks that platform's build alone — with
+a hard `curl -f` failure at the point of the mistake, rather than the previous
+arrangement's failure on *every* platform. Still, do not reference a namespace
+before its first successful publish, and never delete or rename one in use.
+
+The mirror lives in the same layer as `rosdep install`, keyed on the set of
+`src/**/package.xml` files. Adding a dependency refreshes it; packages
+published upstream after an image is built are not picked up until something
+busts that layer.
 
 ## 2. Adding a new package end-to-end
 
@@ -241,9 +257,8 @@ into `DEB_NAME_INSERT` or the package name; the `.deb` filename and the
   overwrite it on the registry. This is what makes §3's merge-not-regenerate
   approach safe: old versions stay resolvable for anyone pinned to them.
 - A version is only fully released once it has been built and published for
-  **every** platform listed in `Dockerfile.orx`'s apt sources. Until then it
-  is advertised to both platforms by the shared `bal-orx.yaml` but installable
-  on only one (§1).
+  **every** platform that consumes the registry. Until then it is advertised to
+  both platforms by the shared `bal-orx.yaml` but installable on only one (§1).
 - Pin a dependency's minimum version in `package.xml` via
   `<depend version_gte="1.2.0">other_pkg</depend>` — bloom turns this into a
   versioned `Depends:` in `debian/control`, enforced by apt against whatever
@@ -318,8 +333,8 @@ in rosdep on the platform that's missing it, then fail at `apt-get install`.
    from `noble`, `publish` adds a genuinely new `<os_name>/<codename>` nesting
    under the same package keys; if it matches `noble`, it rewrites the shared
    entry exactly as the Jetson does.
-3. Add a `deb [trusted=yes] .../generic/<os_version>-<arch>/main/ ./` line to
-   `scripts/docker/Dockerfile.orx` alongside the two existing ones — but only
-   **after** the first successful publish to that namespace, or the missing
-   `Packages` file breaks `apt-get update`, and therefore the image build, on
-   every platform (§1).
+3. Nothing to add in `scripts/docker/Dockerfile.orx`: it derives the namespace
+   from `dpkg --print-architecture`, so a new `<os_version>-<arch>` pair is
+   picked up automatically once the codename matches. Publish to the namespace
+   **before** building on that platform, or the mirror's `curl -f` fails on the
+   missing `Packages` file (§1).

@@ -29,37 +29,6 @@ COPY scripts/entrypoint_additions/ /usr/local/bin/scripts/entrypoint_additions/
 COPY config/entrypoint_additions/ /usr/local/bin/scripts/entrypoint_additions/
 RUN chmod +x /usr/local/bin/scripts/entrypoint_additions/*.sh 2>/dev/null || true
 
-# Add the BAL-ORX index to rosdep.
-# The rosdep_registry project's Generic Package Registry is public, so every
-# file below is fetchable with no token at all:
-# 1. bal-orx.yaml (the rosdep key -> debian package name mapping) lives in its
-#    own namespace (rosdep-index/main), independent of any one platform, and
-#    is kept up to date automatically by scripts/package_registry.sh publish.
-# 2. The .debs themselves live in a per-platform namespace,
-#    <os_version>-<arch>/main. Two exist: noble-amd64 (workstation) and
-#    noble-arm64 (Jetson) — same codename, since JetPack's userspace for Isaac
-#    ROS 4.5 is Ubuntu 24.04 too, so only the arch separates them.
-#    GitLab's Debian registry is disabled for the UZH's GitLab instance, so
-#    this uses apt's flat-repository format instead, pointed at that
-#    namespace's generated Packages/Packages.gz/Release index.
-#    See scripts/package_registry.sh (publish subcommand).
-#
-# Both deb lines are added on every platform, with no arch= option: a flat
-# repo has no binary-<arch>/ split, so each namespace serves one Packages file
-# whose stanzas carry their own Architecture: field, and apt simply ignores
-# the ones outside APT::Architectures. That keeps this layer arch-agnostic —
-# but it also means apt-get update (and hence this build) fails on EVERY
-# platform if EITHER namespace's Packages 404s. Never list a namespace here
-# before its first successful publish. See doc/ORX_PACKAGE_REGISTRY.md §1.
-RUN echo "yaml https://gitlab.uzh.ch/api/v4/projects/14021/packages/generic/rosdep-index/main/bal-orx.yaml" \
-        >> /etc/ros/rosdep/sources.list.d/10-bal-orx.list \
-    # desktop packages (amd64)
-    && echo "deb [trusted=yes] https://gitlab.uzh.ch/api/v4/projects/14021/packages/generic/noble-amd64/main/ ./" \
-        >> /etc/apt/sources.list.d/bal-orx.list \
-    # datahub / Jetson packages (arm64)
-    && echo "deb [trusted=yes] https://gitlab.uzh.ch/api/v4/projects/14021/packages/generic/noble-arm64/main/ ./" \
-        >> /etc/apt/sources.list.d/bal-orx.list
-
 # rmw_cyclonedds_cpp is required by every project in this template.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ros-jazzy-rmw-cyclonedds-cpp \
@@ -82,11 +51,49 @@ RUN TEMPLATE_VERSION=$(cat /tmp/TEMPLATE_VERSION) \
     && echo "export TEMPLATE_VERSION=\"${TEMPLATE_VERSION}\"" >> /etc/bash.bashrc \
     && rm /tmp/TEMPLATE_VERSION
 
-# Pre-install all rosdep dependencies from src/ so colcon build doesn't need a
-# network call. Only package.xml files are copied here — source changes don't
-# bust this cache layer.
+# Wire the image up to the BAL-ORX registry, then pre-install all rosdep
+# dependencies from src/ so colcon build doesn't need a network call. Only
+# package.xml files are copied here — source changes don't bust this cache
+# layer, but adding a dependency does, which is exactly when the apt mirror
+# below has to be refreshed too. Hence one layer for both.
+#
+# The rosdep_registry project's Generic Package Registry is public, so every
+# file below is fetchable with no token at all:
+# 1. bal-orx.yaml (the rosdep key -> debian package name mapping) lives in its
+#    own namespace (rosdep-index/main), independent of any one platform, and
+#    is kept up to date automatically by scripts/package_registry.sh publish.
+# 2. The .debs themselves live in a per-platform namespace,
+#    <os_version>-<arch>/main. Two exist: noble-amd64 (workstation) and
+#    noble-arm64 (Jetson) — same codename, since JetPack's userspace for Isaac
+#    ROS 4.5 is Ubuntu 24.04 too, so only the arch separates them.
+#    GitLab's Debian registry is disabled for the UZH's GitLab instance, so
+#    this uses apt's flat-repository format instead, pointed at that
+#    namespace's generated Packages/Packages.gz/Release index.
+#    See scripts/package_registry.sh (publish subcommand).
+#
+# That flat repo is mirrored to /opt/orx-repo with curl instead of being handed
+# to apt as an https source. UZH's GitLab answers package-registry downloads
+# with a 303 to object storage whose headers carry `Last-Modified: 0`, which is
+# not a valid HTTP-date; apt rejects it outright ("Unknown date format Bad
+# header data") and every ORX package silently disappears from the index, while
+# curl accepts it. Mirroring first keeps apt away from that parser. Revert to a
+# plain `deb https://...` source once the header is fixed upstream.
+#
+# Only the build platform's namespace is mirrored — unlike the old two-source
+# setup, a namespace that has not been published yet now breaks that platform
+# alone rather than every platform. See doc/ORX_PACKAGE_REGISTRY.md §1.
 COPY --parents src/**/package.xml /tmp/src
-RUN apt-get update \
+RUN echo "yaml https://gitlab.uzh.ch/api/v4/projects/14021/packages/generic/rosdep-index/main/bal-orx.yaml" \
+        >> /etc/ros/rosdep/sources.list.d/10-bal-orx.list \
+    && ORX_BASE="https://gitlab.uzh.ch/api/v4/projects/14021/packages/generic/noble-$(dpkg --print-architecture)/main" \
+    && mkdir -p /opt/orx-repo \
+    && curl -fsSL "${ORX_BASE}/Packages" -o /opt/orx-repo/Packages \
+    && awk '/^Filename: /{print $2}' /opt/orx-repo/Packages \
+        | while read -r deb; do \
+              curl -fsSL "${ORX_BASE}/${deb#./}" -o "/opt/orx-repo/$(basename "${deb}")" || exit 1; \
+          done \
+    && echo "deb [trusted=yes] file:///opt/orx-repo ./" > /etc/apt/sources.list.d/bal-orx.list \
+    && apt-get update \
     && rosdep update --rosdistro ${ROS_DISTRO:-jazzy} \
     && rosdep install --rosdistro ${ROS_DISTRO:-jazzy} --from-paths /tmp/src --ignore-src -y \
     && rm -rf /tmp/src /var/lib/apt/lists/*

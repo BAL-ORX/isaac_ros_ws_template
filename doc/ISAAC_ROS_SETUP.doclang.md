@@ -155,25 +155,40 @@ in every interactive shell).
 `scripts/docker/Dockerfile.orx` also wires the image up to the BAL-ORX rosdep
 registry (`gitlab.uzh.ch/BAL-ORX/rosdep_registry`, project id `14021`), so
 that a project's own `package.xml` can `<depend>` on an internal ORX package
-and have the `rosdep install` further down that same layer resolve it. Two
-kinds of source are added, both fetched anonymously (the registry is public
-for reads):
+and have the `rosdep install` in that same layer resolve it. Two kinds of
+source are added, both fetched anonymously (the registry is public for reads):
 
 - one rosdep yaml source — `rosdep-index/main/bal-orx.yaml`, mapping each
-  rosdep key to its final `.deb` name; platform-independent.
-- one apt source **per platform** — flat repositories at
-  `<os_version>-<arch>/main/`. There are two: `noble-amd64` (this dev
-  container) and `noble-arm64` (the Jetson/datahub). Both codenames are
-  `noble` because JetPack's userspace for Isaac ROS 4.5 is Ubuntu 24.04 too,
-  so the platforms are separated by architecture alone.
+  rosdep key to its final `.deb` name; platform-independent. rosdep fetches
+  this itself, over Python's `urllib`.
+- one apt source, pointing at a **local mirror** of the flat repository for
+  the platform being built — `<os_version>-<arch>/main/`. Two namespaces
+  exist: `noble-amd64` (this dev container) and `noble-arm64` (the
+  Jetson/datahub). Both codenames are `noble` because JetPack's userspace for
+  Isaac ROS 4.5 is Ubuntu 24.04 too, so the platforms are separated by
+  architecture alone.
 
-Both `deb` lines are added unconditionally on every platform. A flat repo has
-no `binary-<arch>/` split, so each namespace serves a single `Packages` file
-whose stanzas carry their own `Architecture:` field, and apt discards the ones
-outside `APT::Architectures` — which keeps this layer arch-agnostic with no
-`arch=` option and no Jetson-specific Dockerfile layer. The cost is that
-`apt-get update`, and therefore the image build, fails on **every** platform if
-**either** namespace's `Packages` 404s.
+That apt source is a mirror rather than a `deb https://gitlab.uzh.ch/...` line
+because apt cannot read the registry directly. UZH's GitLab answers
+package-registry downloads with a `303` to object storage whose response
+carries `Last-Modified: 0` — not a valid HTTP-date — and apt's header parser
+aborts the fetch with `Unknown date format Bad header data`. The failure is
+only a warning, so `apt-get update` still exits 0 and the build proceeds, then
+dies further down at `rosdep install` with `Unable to locate package
+ros-jazzy-orx-*`. curl accepts the header, so `Dockerfile.orx` curls the
+`Packages` index and every `.deb` it lists into `/opt/orx-repo` and points apt
+at `file:///opt/orx-repo` instead. Revert to a plain `deb https://` source once
+the header is fixed on the server.
+
+Only the namespace of the platform being built is mirrored, chosen by
+`dpkg --print-architecture`. A namespace that has not yet had its first
+successful publish therefore breaks builds on that platform alone; under the
+previous two-`deb`-line arrangement it broke them on **every** platform.
+
+The mirror shares a layer with `rosdep install`, keyed on the set of
+`src/**/package.xml` files, so adding a dependency refreshes it. Packages
+published upstream *after* an image is built are not picked up until something
+busts that layer.
 
 Publishing into the registry is a separate concern, handled by
 `scripts/package_registry.sh` and documented in full in
