@@ -1,0 +1,56 @@
+# ── lint ─────────────────────────────────────────────────────────────────────
+# Static checks over the workspace's own shell scripts and YAML. Opt-in.
+#
+# ROS *package* linting is deliberately not here: ament_lint runs as part of
+# `colcon test` for any package declaring ament_lint_auto in its package.xml,
+# which .gitlab/ci/colcon.gitlab-ci.yml already executes. See .gitlab/ci/README.md.
+#
+# Requires: a docker-executor runner ($ORX_DOCKER_TAG).
+#
+# Both jobs take their file list from `git ls-files`, so generated and ignored
+# files — scripts/.build_image_layers.yaml and friends — are never linted. To
+# cover a package's own files, append its directory to the matching *_PATHS
+# variable, e.g. ORX_SHELLCHECK_PATHS: "<the default below> src/my_pkg".
+#
+# Rules live in .shellcheckrc and .yamllint at the workspace root, so a local
+# `shellcheck`/`yamllint` run behaves exactly like CI.
+
+.orx:lint:
+  stage: lint
+  image: ubuntu:24.04
+  tags:
+    - $ORX_DOCKER_TAG
+
+lint:shell:
+  extends: .orx:lint
+  variables:
+    ORX_SHELLCHECK_PATHS: "scripts config run_dev_orx.sh launch_orx.sh build_package_orx.sh"
+    # error | warning | info | style. Individual checks are disabled in .shellcheckrc.
+    ORX_SHELLCHECK_SEVERITY: "warning"
+  before_script:
+    - apt-get update -qq
+    - apt-get install -y -qq --no-install-recommends git shellcheck
+  script:
+    # Split rather than piped into xargs: a `git ls-files | grep | xargs -r`
+    # pipeline reports only xargs's status, so a failing `git ls-files` yields an
+    # empty list and a job that passes having linted nothing.
+    - files="$(git ls-files -- $ORX_SHELLCHECK_PATHS)"
+    - files="$(printf '%s\n' "$files" | grep -E '\.sh$' || true)"
+    - test -n "$files" ||
+      { echo "no *.sh under ORX_SHELLCHECK_PATHS=$ORX_SHELLCHECK_PATHS"; exit 1; }
+    - printf '%s\n' "$files" | xargs -t shellcheck --severity="$ORX_SHELLCHECK_SEVERITY"
+
+lint:yaml:
+  extends: .orx:lint
+  variables:
+    ORX_YAMLLINT_PATHS: "config .gitlab .gitlab-ci.yml"
+  before_script:
+    - apt-get update -qq
+    - apt-get install -y -qq --no-install-recommends git yamllint
+  script:
+    # Split for the same reason as lint:shell above.
+    - files="$(git ls-files -- $ORX_YAMLLINT_PATHS)"
+    - files="$(printf '%s\n' "$files" | grep -E '\.ya?ml$' || true)"
+    - test -n "$files" ||
+      { echo "no *.yml/*.yaml under ORX_YAMLLINT_PATHS=$ORX_YAMLLINT_PATHS"; exit 1; }
+    - printf '%s\n' "$files" | xargs -t yamllint --strict

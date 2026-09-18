@@ -127,8 +127,10 @@ shift || true
 
 case "${ACTION}" in
     --setup)
-        sudo apt update
-        sudo apt-get install -y python3-bloom fakeroot debhelper dh-python dpkg-dev apt-utils python3-yaml python3-catkin-pkg-modules
+        # Already root (CI container, Dockerfile) — sudo may not even be installed.
+        SUDO=""; [[ ${EUID} -eq 0 ]] || SUDO="sudo"
+        ${SUDO} apt update
+        ${SUDO} apt-get install -y python3-bloom fakeroot debhelper dh-python dpkg-dev apt-utils python3-yaml python3-catkin-pkg-modules
         rosdep fix-permissions
         rosdep update
         ;;

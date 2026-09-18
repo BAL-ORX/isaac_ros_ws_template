@@ -1,0 +1,26 @@
+# ── doctor ───────────────────────────────────────────────────────────────────
+# scripts/doctor.sh is the executable form of the @validation suite in
+# doc/template/ISAAC_ROS_SETUP.doclang.md: it enforces every row of the
+# @constraints table, so a fork whose scripts/ <-> config/ contract has drifted
+# fails here before anything gets built. This is the one pipeline enabled by
+# default.
+#
+# Requires: a docker-executor runner ($ORX_DOCKER_TAG). No registry access, no
+# ROS, no Isaac ROS CLI — the checks are structural and read the repo only.
+#
+# Exit status is 0 when every check passed and 1 when any failed; `skip` and
+# `warn` never affect it. The `--env` checks are advisory and about the host,
+# so they are deliberately not run here.
+
+doctor:
+  stage: lint
+  image: ubuntu:24.04
+  tags:
+    - $ORX_DOCKER_TAG
+  before_script:
+    # The gitignore and git-LFS checks (C13, C10d, C20) consult git. Without it
+    # they report `skip` and quietly stop verifying anything.
+    - apt-get update -qq
+    - apt-get install -y -qq --no-install-recommends git git-lfs
+  script:
+    - ./scripts/doctor.sh

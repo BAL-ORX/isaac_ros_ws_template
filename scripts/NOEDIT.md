@@ -10,7 +10,7 @@ If a change seems to need an edit here, it almost certainly belongs in
 |---|---|
 | `run_dev.sh`, `launch.sh`, `build_package.sh` | The real bodies of the three root `*_orx.sh` wrappers. |
 | `deploy.sh` | Builds and pushes the standalone deploy image. |
-| `doctor.sh` | Checks the whole setup against the spec. Run it after any change here. |
+| `doctor.sh` | Checks the whole setup against the spec. Run it after any change here. It is also the one CI pipeline that is enabled by default. |
 | `package_registry.sh`, `lib/registry.sh` | Release ROS packages as `.deb`s. See [`ORX_PACKAGE_REGISTRY.md`](../doc/template/ORX_PACKAGE_REGISTRY.md). |
 | `lib/common.sh` | Shared helpers, including every `isaac-ros` CLI workaround. |
 | `docker/Dockerfile.orx`, `docker/Dockerfile.deploy` | The generic image layer and the deploy image. |
@@ -20,6 +20,10 @@ If a change seems to need an edit here, it almost certainly belongs in
 **The one exception** is `TEMPLATE_VERSION`, a hand-maintained version string.
 Only the template repository's maintainer bumps it, in the same commit as the
 change it describes. Projects never bump it.
+
+The same rule covers the CI pipeline templates in `.gitlab/ci/`. A project
+switches them on from the workspace root's `.gitlab-ci.yml` and does not edit
+them. See [`.gitlab/ci/README.md`](../.gitlab/ci/README.md).
 
 `scripts/` sits at this exact path because the `isaac-ros` CLI hardcodes it.
 The [spec](../doc/template/ISAAC_ROS_SETUP.doclang.md) explains why the scripts

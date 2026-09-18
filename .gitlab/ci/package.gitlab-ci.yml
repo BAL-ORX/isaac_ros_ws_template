@@ -1,0 +1,75 @@
+# ── package ──────────────────────────────────────────────────────────────────
+# Build a ROS package as a .deb and publish it to the BAL-ORX rosdep registry,
+# via scripts/package_registry.sh. See doc/template/ORX_PACKAGE_REGISTRY.md.
+#
+# Requires:
+#   - a docker-executor runner ($ORX_DOCKER_TAG, $ORX_ARCH_TAG)
+#   - $ORX_DEV_IMAGE present in the registry (see image.gitlab-ci.yml)
+#   - $ORX_PKG_DIR set to the package to release (below)
+#   - $DEPLOY_TOKEN as a masked, protected CI/CD variable, in the form
+#     "<token-name>:<token>", with write_package_registry scope on the
+#     rosdep_registry project. Protect the tag pattern you release from, or the
+#     variable will not be exposed to the job.
+#
+# `package_registry.sh release` is NOT run here. It rewrites CHANGELOG.rst,
+# bumps package.xml and creates the tag — a source-level act that belongs with
+# a human, on one host, once per version. CI picks the resulting tag up:
+#
+#   ./scripts/package_registry.sh release src/my_pkg --bump minor --push
+#
+# The .deb is architecture-specific and $ARCH (from `dpkg --print-architecture`
+# inside the image) selects the registry namespace it publishes into. Publishing
+# for both platforms means running this pipeline once per $ORX_ARCH_TAG.
+
+.orx:package:
+  image: $ORX_DEV_IMAGE
+  tags:
+    - $ORX_DOCKER_TAG
+    - $ORX_ARCH_TAG
+  variables:
+    # Path to the package to release, relative to the workspace root. There is
+    # no sensible default — a workspace may hold several packages, and picking
+    # one silently would publish the wrong thing.
+    ORX_PKG_DIR: ""
+  before_script:
+    - test -n "$ORX_PKG_DIR" ||
+      { echo "Set ORX_PKG_DIR to the package directory to release, e.g. src/my_pkg"; exit 1; }
+    # Installs bloom, fakeroot, debhelper, dpkg-dev, apt-utils. Runs unprivileged
+    # via sudo outside a container and directly as root inside one.
+    - ./scripts/package_registry.sh --setup
+
+package:build:
+  extends: .orx:package
+  stage: build
+  script:
+    - ./scripts/package_registry.sh build "$ORX_PKG_DIR"
+  artifacts:
+    # cmd_build writes the .deb next to the package directory, i.e. src/.
+    paths:
+      - src/*.deb
+    expire_in: 1 month
+  rules:
+    - if: $CI_COMMIT_TAG
+
+# Publishing mutates a registry shared by every ORX project and cannot be
+# undone, so it stays behind a human press even on a tag.
+package:publish:
+  extends: .orx:package
+  stage: deploy
+  needs:
+    - package:build
+  script:
+    - ./scripts/package_registry.sh publish src/*.deb
+  rules:
+    - if: $CI_COMMIT_TAG
+      when: manual
+
+# Releasing several packages from one tag: replace the two jobs above with a
+# matrix, keeping in mind that a package depending on another ORX package needs
+# that dependency published first (see "build" in
+# doc/template/ORX_PACKAGE_REGISTRY.md).
+#
+# package:build:
+#   parallel:
+#     matrix:
+#       - ORX_PKG_DIR: [src/my_msgs, src/my_pkg]

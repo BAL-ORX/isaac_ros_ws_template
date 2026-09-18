@@ -1,0 +1,81 @@
+# ── image ────────────────────────────────────────────────────────────────────
+# Build the two Docker images this template produces, and push them to the
+# container registry:
+#
+#   :dev     — the development image, built through `isaac-ros activate` from
+#              scripts/docker/Dockerfile.orx + config/docker/Dockerfile.*.
+#              This is what colcon.gitlab-ci.yml and package.gitlab-ci.yml run
+#              inside, and what a developer's ./run_dev_orx.sh pulls.
+#   :deploy  — the standalone deployable image (scripts/docker/Dockerfile.deploy),
+#              built on top of :dev with a full colcon build baked in.
+#
+# Requires: a SHELL-executor runner ($ORX_SHELL_TAG, $ORX_ARCH_TAG) that has
+# docker and isaac-ros-cli >= 2.4.0 installed. The dev image is produced by the
+# Isaac ROS CLI, which is a host-installed tool, not something a docker-executor
+# job can reasonably provide.
+#
+# The images are architecture-specific (amd64 workstation / arm64 Jetson), so
+# $ORX_ARCH_TAG decides which platform a pipeline produces. To publish both,
+# run the pipeline on a runner of each arch.
+#
+# Every job rebuilds from scratch rather than depending on a previous job's
+# local image: `needs:` does not pin a job to the same runner, and a stale or
+# missing image on a second host would silently push the wrong thing. Docker's
+# layer cache makes the repeat near-free on the same runner.
+
+.orx:image:
+  tags:
+    - $ORX_SHELL_TAG
+    - $ORX_ARCH_TAG
+  before_script:
+    - echo "$CI_REGISTRY_PASSWORD"
+      | docker login --username "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+  after_script:
+    # Shared host: do not leave this job's credentials in the runner's docker config.
+    - docker logout "$CI_REGISTRY"
+
+# Verify on merge requests that the image still builds. Nothing is pushed.
+image:dev:
+  extends: .orx:image
+  stage: build
+  script:
+    - ./run_dev_orx.sh --rebuild --build-only
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+
+image:dev:push:
+  extends: .orx:image
+  stage: deploy
+  script:
+    - ./run_dev_orx.sh --rebuild --build-only
+    - . config/project.env
+    - docker push "${REGISTRY}/${PROJECT_NAME}:dev"
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+# The deploy image bakes in a full colcon build, so it is the slow one. Manual
+# on merge requests: useful to prove a release candidate builds, wasteful to run
+# on every push.
+image:deploy:
+  extends: .orx:image
+  stage: build
+  script:
+    - ./run_dev_orx.sh --rebuild --build-only
+    - ./scripts/deploy.sh build
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: manual
+      allow_failure: true
+
+image:deploy:push:
+  extends: .orx:image
+  stage: deploy
+  script:
+    - ./run_dev_orx.sh --rebuild --build-only
+    - ./scripts/deploy.sh push
+  rules:
+    # A tag is an explicit release, so this runs unattended there.
+    - if: $CI_COMMIT_TAG
+    # On the default branch it is a deliberate act, not every-merge automation.
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual

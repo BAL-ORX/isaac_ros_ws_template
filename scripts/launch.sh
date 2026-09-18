@@ -81,7 +81,8 @@ isaac_infra::setup_xauth
 # HOME override for the `isaac-ros activate` call below — see
 # isaac_infra::isolated_home. Must come after setup_xauth, which reads the
 # real ~/.Xauthority via `xauth nlist`.
-export HOME="$(isaac_infra::isolated_home)"
+HOME="$(isaac_infra::isolated_home)"
+export HOME
 
 # ── Ensure a container is running ───────────────────────────────────────────
 if ! docker ps --quiet --filter "name=^/${CONTAINER}$" | grep -q .; then
@@ -98,7 +99,11 @@ if ! docker ps --quiet --filter "name=^/${CONTAINER}$" | grep -q .; then
 
     rm -f "${_DETACH_ARGS}"
 
-    # Stop the container when this script exits (Ctrl-C, error, or normal exit)
+    # Stop the container when this script exits (Ctrl-C, error, or normal exit).
+    # ${CONTAINER} is deliberately expanded now, not when the trap fires: it is
+    # fixed for the whole run, and baking it in keeps the handler correct even
+    # if the variable is unset by the time we exit.
+    # shellcheck disable=SC2064
     trap "echo '[launch] Stopping container...'; docker stop '${CONTAINER}' > /dev/null" EXIT
 else
     echo "[launch] Attaching to running container ${CONTAINER}..."

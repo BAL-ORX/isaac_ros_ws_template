@@ -4,18 +4,18 @@
 # executables.
 # The file should ideally contain working configurations for all nodes
 # defined in the project.
-# 
+#
 # expected structure:
-# launch: 
-#   <arg>: <value>                   # Passed as ROS 2 launch arguments. 
-# ros_params:                        # This section should be usable as a ROS parameter file. 
+# launch:
+#   <arg>: <value>                   # Passed as ROS 2 launch arguments.
+# ros_params:                        # This section should be usable as a ROS parameter file.
 #   <fully-qualified-node>:
 #     <launch-time input>: <value>   # Optional, consumed by the launch file.
 #     ros__parameters:               # Passed as raw ROS parameters to the node.
 #       <param>: <value>             # Use of hierarchical parameters is encouraged.
 # <package/node>:                    # Non-ROS package/node-specific defaults (e.g. for a script)
 #   <param>: <value>
-# 
+#
 # Parameter priority (highest → lowest):
 #   1. launch
 #   2. ros_params

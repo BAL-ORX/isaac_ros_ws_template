@@ -532,6 +532,27 @@ check_C23() {
     return 0
 }
 
+# GitLab resolves `image:` before any script runs, so the CI templates cannot
+# source config/project.env for the dev image name — .gitlab-ci.yml restates it
+# as ORX_DEV_IMAGE. This is the cross-check that keeps the restatement honest.
+check_C24() {
+    local ci=".gitlab-ci.yml"
+    [[ -f "${ci}" ]] || { skip "no ${ci}; this project does not use the CI templates"; return 0; }
+
+    local declared
+    declared="$(sed -n 's/^[[:space:]]*ORX_DEV_IMAGE:[[:space:]]*"\{0,1\}\([^"#]*\)"\{0,1\}.*/\1/p' \
+        "${ci}" | head -1 | sed 's/[[:space:]]*$//')"
+    [[ -n "${declared}" ]] || { skip "${ci} sets no ORX_DEV_IMAGE; no template that needs it is enabled"; return 0; }
+
+    [[ -f config/project.env ]] || { skip "config/project.env missing; nothing to compare against"; return 0; }
+    local expected
+    expected="$( . config/project.env >/dev/null 2>&1 && echo "${REGISTRY}/${PROJECT_NAME}:dev" )"
+
+    [[ "${declared}" == "${expected}" ]] \
+        || fail "${ci} sets ORX_DEV_IMAGE=${declared}, but config/project.env gives ${expected}"
+    return 0
+}
+
 # ── Repository hygiene ───────────────────────────────────────────────────────
 # Each pattern brackets one character (project[_]orx, ...) so this file does
 # not match itself when the scan reaches it.
@@ -627,6 +648,7 @@ CHECKS=(
     "C21|entrypoint additions are named NN-name.sh"
     "C22|prefix ranges 00-49 template, 50-99 project"
     "C23|no basename shared across the two additions dirs"
+    "C24|CI's ORX_DEV_IMAGE matches config/project.env"
     "stale|no references to renamed or removed files"
     "coverage|@constraints and doctor.sh describe the same set"
 )

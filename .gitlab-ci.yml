@@ -1,0 +1,45 @@
+# ── CI/CD entry point ────────────────────────────────────────────────────────
+# This is the one CI file a project edits. The pipelines themselves live in
+# .gitlab/ci/ as opt-in templates and are part of the template's fixed
+# mechanism — see .gitlab/ci/README.md for what each one needs.
+#
+# Enable a pipeline by uncommenting its `include` below; disable it by
+# commenting the line back out.
+
+variables:
+  # ── Runner selection ───────────────────────────────────────────────────────
+  # Tags used to pick a runner. Set these to tags your GitLab group's runners
+  # actually advertise — a job tagged for a runner that does not exist stays
+  # queued rather than failing, which is easy to mistake for a hung pipeline.
+  ORX_DOCKER_TAG: "docker"       # any docker-executor runner
+  ORX_SHELL_TAG: "isaac-ros"     # shell executor with docker + isaac-ros-cli >= 2.4.0
+  ORX_ARCH_TAG: "amd64"          # amd64 (workstation) or arm64 (Jetson)
+
+  # ── Dev image ──────────────────────────────────────────────────────────────
+  # Must name the same image as config/project.env's ${REGISTRY}/${PROJECT_NAME}:dev.
+  # `image:` is resolved before any script runs, so project.env cannot be
+  # sourced for it; scripts/doctor.sh's C24 check fails if the two drift apart.
+  ORX_DEV_IMAGE: "cr.gitlab.uzh.ch/bal-orx/project:dev"
+
+stages:
+  - lint
+  - build
+  - test
+  - deploy
+
+include:
+  # Template consistency suite. Deliberately not opt-in — it is what keeps a
+  # fork's scripts/ <-> config/ contract intact. Needs only bash and git.
+  - local: .gitlab/ci/doctor.gitlab-ci.yml
+
+  # shellcheck + yamllint over the workspace's shell scripts and YAML.
+  # - local: .gitlab/ci/lint.gitlab-ci.yml
+
+  # colcon build + colcon test (which is also where ament_lint runs).
+  # - local: .gitlab/ci/colcon.gitlab-ci.yml
+
+  # Build the dev and standalone deploy images and push them to the registry.
+  # - local: .gitlab/ci/image.gitlab-ci.yml
+
+  # Build .deb packages on a tag and publish them to the ORX rosdep registry.
+  # - local: .gitlab/ci/package.gitlab-ci.yml

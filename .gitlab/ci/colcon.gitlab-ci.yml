@@ -1,0 +1,57 @@
+# ── colcon ───────────────────────────────────────────────────────────────────
+# Build and test the workspace inside the project's own dev image. That image
+# already carries every rosdep dependency — scripts/docker/Dockerfile.orx runs
+# `rosdep install` over src/**/package.xml at image-build time — so neither job
+# needs a network call or a rosdep pass of its own.
+#
+# Requires:
+#   - a docker-executor runner ($ORX_DOCKER_TAG, $ORX_ARCH_TAG)
+#   - $ORX_DEV_IMAGE present in the registry (see image.gitlab-ci.yml), and the
+#     runner authorised to pull it
+#
+# `colcon test` is also where ROS package linting happens: a package that
+# declares ament_lint_auto + ament_lint_common as <test_depend>s runs
+# copyright/cpplint/flake8/uncrustify/xmllint as ordinary tests. Nothing has to
+# be enabled here for that — see .gitlab/ci/README.md.
+
+.orx:colcon:
+  image: $ORX_DEV_IMAGE
+  tags:
+    - $ORX_DOCKER_TAG
+    - $ORX_ARCH_TAG
+
+colcon:build:
+  extends: .orx:colcon
+  stage: build
+  script:
+    - bash scripts/build_package.sh
+  artifacts:
+    # colcon:test reuses this build rather than repeating it. install/ holds
+    # symlinks into src/ (build_package.sh uses --symlink-install), which stay
+    # valid because the test job checks the same commit out at the same path.
+    paths:
+      - build/
+      - install/
+    expire_in: 1 day
+
+colcon:test:
+  extends: .orx:colcon
+  stage: test
+  needs:
+    - colcon:build
+  script:
+    # Sourced before the strict-mode-free part of the job: ROS setup scripts
+    # reference unset variables, which is fine here but fatal under `set -u`.
+    - . "/opt/ros/${ROS_DISTRO:-jazzy}/setup.bash"
+    - . install/setup.bash
+    - colcon test --base-paths src/ --parallel-workers "$(nproc)" --return-code-on-test-failure
+    # Prints the failing assertions themselves; the command above only reports
+    # that some test failed.
+    - colcon test-result --verbose
+  artifacts:
+    when: always
+    expire_in: 1 week
+    reports:
+      junit:
+        - build/*/test_results/*/*.xml
+        - build/*/pytest.xml

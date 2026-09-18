@@ -13,4 +13,4 @@ colcon build \
     --symlink-install \
     --base-paths src/ \
     --cmake-args=-DCMAKE_BUILD_TYPE=Release \
-    --parallel-workers $(nproc)
+    --parallel-workers "$(nproc)"

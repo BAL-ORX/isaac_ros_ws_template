@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # scripts/lib/registry.sh — shared helpers for scripts/package_registry.sh.
 # Sourced, not executed. Mirrors lib/common.sh's isaac_infra:: convention, kept
 # as a separate file since these are rosdep/apt-registry concerns, not
@@ -5,6 +6,8 @@
 
 REGISTRY_PROJECT_ID="${REGISTRY_PROJECT_ID:-14021}"
 REGISTRY_API="https://gitlab.uzh.ch/api/v4/projects/${REGISTRY_PROJECT_ID}/packages/generic"
+# Read by package_registry.sh, which shellcheck analyses as a separate file.
+# shellcheck disable=SC2034
 REGISTRY_ROSDEP_KEY_FILE="bal-orx.yaml"
 
 # Per-platform apt-repo namespace: <os_version>-<arch>/main. Keeping the OS

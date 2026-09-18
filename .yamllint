@@ -1,0 +1,15 @@
+# yamllint configuration — used by the lint:yaml job in
+# .gitlab/ci/lint.gitlab-ci.yml, and by `yamllint .` locally.
+
+extends: default
+
+rules:
+  # GitLab CI keys nest deeply and rules read better on one line than wrapped.
+  line-length:
+    max: 100
+  # These are fragments and config files, not documents in a stream.
+  document-start: disable
+  # `on`/`off`/`yes`/`no` as ROS parameter *values* are intentional booleans;
+  # only flag them where they are actually ambiguous, never as keys.
+  truthy:
+    check-keys: false

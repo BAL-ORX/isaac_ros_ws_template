@@ -19,8 +19,10 @@ documentation in `doc/` or in the root `README.md`.
 
 Shorter notes sit next to the files they describe:
 [`config/README.md`](../../config/README.md) covers the files you edit,
-[`scripts/NOEDIT.md`](../../scripts/NOEDIT.md) the ones you don't, and the
-`README.md` in each `entrypoint_additions/` covers container startup scripts.
+[`scripts/NOEDIT.md`](../../scripts/NOEDIT.md) the ones you don't,
+[`.gitlab/ci/README.md`](../../.gitlab/ci/README.md) covers the CI pipelines,
+and the `README.md` in each `entrypoint_additions/` covers container startup
+scripts.
 
 ## How it works
 
@@ -98,6 +100,14 @@ building it themselves:
 docker push <REGISTRY>/<PROJECT_NAME>:dev
 ```
 
+To make sure the image exists locally without starting a container, e.g. to
+prepare a machine before a demo, add `--build-only`:
+
+```bash
+./run_dev_orx.sh --build-only             # pull or build if missing, then stop
+./run_dev_orx.sh --rebuild --build-only   # force a rebuild, then stop
+```
+
 ## Configuration
 
 Every project-specific setting lives in `config/`. If a change seems to
@@ -112,6 +122,7 @@ require editing `scripts/`, it almost certainly belongs in `config/` instead.
 | `config/dockerargs` | Extra `docker run` flags for the dev container, one per line. |
 | `config/config.yaml` | Defaults for your code: launch arguments, ROS parameters and non-ROS settings. Also baked into the deploy image. The comment at the top of the file describes its sections and their priority. |
 | `config/entrypoint_additions/` | Scripts that run at container start. See [its README](../../config/entrypoint_additions/README.md). |
+| `.gitlab-ci.yml` | CI variables, and which pipelines run. It sits at the repository root because that is where GitLab looks for it. See [Continuous integration](#continuous-integration). |
 
 ### Dependencies
 
@@ -208,6 +219,38 @@ has a baked-in default that `docker run` can override:
 | ROS domain | `-e ROS_DOMAIN_ID=5` |
 | DDS profile | `-v /host/dds.xml:/workspaces/isaac_ros-dev/config/cyclone_profile.xml:ro` |
 
+## Continuous integration
+
+`.gitlab/ci/` holds GitLab pipeline templates, and the root `.gitlab-ci.yml`
+chooses which of them run. Only `doctor` is switched on by default.
+
+| Pipeline | What it does |
+|---|---|
+| `doctor` | Runs `./scripts/doctor.sh`. On by default. |
+| `lint` | Runs `shellcheck` over the shell scripts and `yamllint` over the YAML. |
+| `colcon` | Runs `colcon build`, then `colcon test`, which also runs `ament_lint`. |
+| `image` | Builds and pushes the `:dev` and `:deploy` images. Needs a shell runner with Docker and the `isaac-ros` CLI. |
+| `package` | Builds `.deb`s on a git tag and publishes them to the [ORX package registry](ORX_PACKAGE_REGISTRY.md). |
+
+To switch a pipeline on:
+
+1. In `.gitlab-ci.yml`, set `ORX_DOCKER_TAG`, `ORX_SHELL_TAG` and
+   `ORX_ARCH_TAG` to tags that your GitLab runners advertise. A job tagged for
+   a runner that doesn't exist stays queued instead of failing.
+2. Set `ORX_DEV_IMAGE` to `<REGISTRY>/<PROJECT_NAME>:dev`, matching
+   `config/project.env`. `./scripts/doctor.sh` fails if the two disagree.
+3. Uncomment the pipeline's `include` line:
+
+   ```yaml
+   include:
+     - local: .gitlab/ci/doctor.gitlab-ci.yml
+     - local: .gitlab/ci/lint.gitlab-ci.yml      # switched on
+     # - local: .gitlab/ci/colcon.gitlab-ci.yml
+   ```
+
+[`.gitlab/ci/README.md`](../../.gitlab/ci/README.md) lists every variable and
+runner requirement.
+
 ## Troubleshooting
 
 | Symptom | What to do |
@@ -235,9 +278,10 @@ The ref is doubled because the remote is called `template` and its release
 branch is `template/main`. A project that was copied rather than forked needs
 `--allow-unrelated-histories` on its first merge.
 
-`scripts/` and `doc/template/` merge cleanly because projects never edit them.
-Expect conflicts only in `config/` and the root `README.md`. Keep your
-project's version unless the merge deliberately changes a config convention.
+`scripts/`, `.gitlab/ci/` and `doc/template/` merge cleanly because projects
+never edit them. Expect conflicts only in `config/`, `.gitlab-ci.yml` and the
+root `README.md`. Keep your project's version unless the merge deliberately
+changes a config convention.
 
 To see whether a project has fallen behind, or has drifted from the template,
 without merging:
@@ -266,6 +310,7 @@ Run `./scripts/doctor.sh` after every change to `scripts/`. The
 |---|---|---|
 | Start or attach to the dev container | `./run_dev_orx.sh` | host |
 | Rebuild the image, then start | `./run_dev_orx.sh --rebuild` | host |
+| Make sure the image exists, without starting | `./run_dev_orx.sh [--rebuild] --build-only` | host |
 | Build the ROS packages | `./build_package_orx.sh` | container |
 | Build if needed, then launch | `./launch_orx.sh [FILE [args...]]` | host |
 | Use an external DDS profile | `CYCLONEDDS_PROFILE=/path/dds.xml ./run_dev_orx.sh` | host |
@@ -273,3 +318,4 @@ Run `./scripts/doctor.sh` after every change to `scripts/`. The
 | Build or push the deploy image | `./scripts/deploy.sh build` or `push` | host |
 | Check the setup | `./scripts/doctor.sh [--env]` | either |
 | Release a package as a `.deb` | `./scripts/package_registry.sh` | see [registry doc](ORX_PACKAGE_REGISTRY.md) |
+| Switch on a CI pipeline | uncomment its `include` in `.gitlab-ci.yml` | either |
