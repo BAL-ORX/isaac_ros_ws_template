@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # scripts/package_registry.sh — release/build/publish ROS packages to the
 # BAL-ORX rosdep registry (GitLab project rosdep_registry, id 14021).
-# Replaces the old build_deb.sh + publish_rosdep_registry.sh.
 #
 # Usage:
 #   ./scripts/package_registry.sh release <pkg_dir> [--bump major|minor|patch | --version X.Y.Z] [--push]
@@ -9,7 +8,7 @@
 #   ./scripts/package_registry.sh publish <deb_file>...
 #   ./scripts/package_registry.sh --setup    # one-time tool install
 #
-# See doc/ORX_PACKAGE_REGISTRY.md for the full workflow.
+# See doc/template/ORX_PACKAGE_REGISTRY.md for the full workflow.
 #
 # Env vars (all have defaults matching today's setup):
 #   ROS_DISTRO, OS_NAME, OS_VERSION, ARCH, DEB_NAME_INSERT

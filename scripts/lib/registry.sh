@@ -24,7 +24,8 @@ isaac_infra::registry_platform_url() {
 # level in that format: noble-amd64 and noble-arm64 publishes both write the
 # same ubuntu/noble entry, which is safe only because the debian package name
 # is arch-independent (the arch lives in the .deb filename and the Packages
-# stanza's Architecture: field). See doc/ORX_PACKAGE_REGISTRY.md §1 and §6.
+# stanza's Architecture: field). See "One rosdep entry for both architectures" in
+# doc/template/ORX_PACKAGE_REGISTRY.md.
 isaac_infra::registry_rosdep_url() {
     echo "${REGISTRY_API}/rosdep-index/main"
 }

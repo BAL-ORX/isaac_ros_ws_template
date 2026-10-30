@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # scripts/doctor.sh — executable form of the @validation suite documented in
-# doc/ISAAC_ROS_SETUP.doclang.md. Run it after any template modification.
+# doc/template/ISAAC_ROS_SETUP.doclang.md. Run it after any template modification.
 # See scripts/NOEDIT.md — part of the template's fixed mechanism.
 #
 # Usage:
@@ -28,7 +28,7 @@ set -u
 WORKSPACE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${WORKSPACE}" || exit 1
 
-DOCLANG="doc/ISAAC_ROS_SETUP.doclang.md"
+DOCLANG="doc/template/ISAAC_ROS_SETUP.doclang.md"
 
 # ── Options ──────────────────────────────────────────────────────────────────
 QUIET=false
@@ -246,7 +246,7 @@ check_C8() {
 }
 
 check_C9() {
-    skip "downstream-only: after a template sync, verify with 'git diff template/main -- scripts/'"
+    skip "downstream-only: after a template sync, verify with 'git diff template/template/main -- scripts/'"
 }
 
 check_C10() {

@@ -19,12 +19,12 @@ scripts/.isaac-ros-cli/
 # Transient symlink created by isaac_infra::mirror_workspace_for_lfs_check to
 # work around a false-positive git-lfs check in isaac-ros-cli 2.4.0's
 # run_dev.py (see "git-LFS false positive in the build pass" in
-# doc/ISAAC_ROS_SETUP.doclang.md). activate_build removes it as soon as the CLI
+# doc/template/ISAAC_ROS_SETUP.doclang.md). activate_build removes it as soon as the CLI
 # returns; this entry only covers an interrupted build. One line per top-level
 # directory holding LFS files — add a match if this project grows another.
 scripts/src
 
-# debian packaging artifacts (see scripts/build_deb.sh)
+# debian packaging artifacts (see scripts/package_registry.sh)
 src/*/debian/
 src/*/*.obj-*/
 src/*/.pybuild/

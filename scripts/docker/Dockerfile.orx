@@ -79,9 +79,9 @@ RUN TEMPLATE_VERSION=$(cat /tmp/TEMPLATE_VERSION) \
 # curl accepts it. Mirroring first keeps apt away from that parser. Revert to a
 # plain `deb https://...` source once the header is fixed upstream.
 #
-# Only the build platform's namespace is mirrored — unlike the old two-source
-# setup, a namespace that has not been published yet now breaks that platform
-# alone rather than every platform. See doc/ORX_PACKAGE_REGISTRY.md §1.
+# Only the build platform's namespace is mirrored, so a namespace that has not
+# been published yet breaks only that platform's build. See "How images consume
+# it" in doc/template/ORX_PACKAGE_REGISTRY.md.
 COPY --parents src/**/package.xml /tmp/src
 RUN echo "yaml https://gitlab.uzh.ch/api/v4/projects/14021/packages/generic/rosdep-index/main/bal-orx.yaml" \
         >> /etc/ros/rosdep/sources.list.d/10-bal-orx.list \
