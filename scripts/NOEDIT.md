@@ -7,7 +7,7 @@ If a change seems to need an edit here, it almost certainly belongs in
 [`config/`](../config/README.md) instead.
 
 | Path | What it is |
-|---|---|
+| --- | --- |
 | `run_dev.sh`, `launch.sh`, `build_package.sh` | The real bodies of the three root `*_orx.sh` wrappers. |
 | `deploy.sh` | Builds and pushes the standalone deploy image. |
 | `doctor.sh` | Checks the whole setup against the spec. Run it after any change here. It is also the one CI pipeline that is enabled by default. |

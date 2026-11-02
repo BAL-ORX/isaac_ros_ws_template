@@ -1,0 +1,54 @@
+# ── image-deploy ─────────────────────────────────────────────────────────────
+# Build the standalone deployable image (scripts/docker/Dockerfile.deploy) on top
+# of :dev, with a full colcon build baked in, and push it to the container
+# registry.
+#
+# Requires:
+#   - a SHELL-executor runner ($ORX_SHELL_TAG, $ORX_ARCH_TAG) with docker; the
+#     Isaac ROS CLI is not needed
+#   - $ORX_DEV_IMAGE present in the registry (see image-dev.gitlab-ci.yml)
+#
+# It runs in the deploy stage, so only once every earlier stage — colcon:test
+# in particular — has passed. It builds on the registry's :dev, i.e. the image
+# those tests ran in, rather than rebuilding :dev here. Like :dev, the deploy
+# tag is multi-arch: scripts/deploy.sh pushes <tag>-<arch> and adds it to <tag>.
+
+image:deploy:
+  stage: deploy
+  # run_dev_orx.sh tags every build as :dev on the runner's host, so two image
+  # jobs sharing a daemon could push each other's image. Being project-wide, the
+  # group also keeps two platforms from updating a multi-arch tag at once.
+  resource_group: orx-image
+  tags:
+    - $ORX_SHELL_TAG
+    - $ORX_ARCH_TAG
+  variables:
+    ORX_IMAGE_PUSH: "false"
+  before_script:
+    - echo "$CI_REGISTRY_PASSWORD"
+      | docker login --username "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+  script:
+    - docker pull "$ORX_DEV_IMAGE"
+    - |
+      if [ "$ORX_IMAGE_PUSH" = true ]; then
+        ./scripts/deploy.sh push
+      else
+        ./scripts/deploy.sh build
+      fi
+  after_script:
+    # Shared host: do not leave this job's credentials in the runner's docker config.
+    - docker logout "$CI_REGISTRY"
+  rules:
+    # A tag is an explicit release, so this runs unattended there.
+    - if: $CI_COMMIT_TAG
+      variables:
+        ORX_IMAGE_PUSH: "true"
+    # A schedule proves the image still builds, without replacing the release.
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    # On the default branch, publishing is a deliberate act, not every-merge
+    # automation.
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual
+      allow_failure: true
+      variables:
+        ORX_IMAGE_PUSH: "true"

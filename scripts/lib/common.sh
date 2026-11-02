@@ -10,6 +10,26 @@ isaac_infra::set_image_vars() {
     CACHED_LOCAL="cached_isaac_run_dev_image_local_${PROJECT_NAME}:latest"
 }
 
+# Push a local image as <image>-<arch>, then point <image> at a manifest list
+# of every <image>-<arch> in the registry. Each platform thereby adds itself to
+# the shared tag instead of replacing the other's, and `docker pull <image>`
+# resolves to the puller's platform.
+# Args: $1 = image reference with tag, present locally.
+isaac_infra::push_multiarch() {
+    local image="$1" arch a
+    local -a sources=()
+    arch=$(docker image inspect --format '{{.Architecture}}' "${image}")
+    docker tag "${image}" "${image}-${arch}"
+    docker push "${image}-${arch}"
+    for a in amd64 arm64; do
+        if docker buildx imagetools inspect "${image}-${a}" &>/dev/null; then
+            sources+=("${image}-${a}")
+        fi
+    done
+    echo "[isaac-infra] Pointing ${image} at ${sources[*]}" >&2
+    docker buildx imagetools create --tag "${image}" "${sources[@]}"
+}
+
 # Build a docker-args temp file: static flags from config/dockerargs +
 # CYCLONEDDS_URI resolved from $CYCLONEDDS_PROFILE or the workspace default.
 # Echoes the temp file path on stdout; caller is responsible for cleanup.

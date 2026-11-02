@@ -466,15 +466,20 @@ check_C19() {
 check_C20() {
     grep -q "isaac_infra::isolated_home" scripts/lib/common.sh \
         || fail "isaac_infra::isolated_home not defined in common.sh"
-    local f home_line xauth_line
+    local f home_line xauth_line config_line
     for f in scripts/run_dev.sh scripts/launch.sh; do
         grep -q "isaac_infra::isolated_home" "${f}" \
             || { fail "${f} does not call isaac_infra::isolated_home"; continue; }
         # setup_xauth reads the real ~/.Xauthority, so it must run BEFORE $HOME moves.
         xauth_line="$(grep -n 'isaac_infra::setup_xauth' "${f}" | head -1 | cut -d: -f1)"
-        home_line="$(grep -n 'isaac_infra::isolated_home' "${f}" | head -1 | cut -d: -f1)"
+        home_line="$(grep -n '^HOME=.*isaac_infra::isolated_home' "${f}" | head -1 | cut -d: -f1)"
         if [[ -n "${xauth_line}" && -n "${home_line}" && "${xauth_line}" -gt "${home_line}" ]]; then
             fail "${f}: setup_xauth (line ${xauth_line}) runs after the HOME override (line ${home_line})"
+        fi
+        # Docker finds registry logins under $HOME/.docker unless DOCKER_CONFIG pins them.
+        config_line="$(grep -n '^export DOCKER_CONFIG=' "${f}" | head -1 | cut -d: -f1)"
+        if [[ -z "${config_line}" || -z "${home_line}" || "${config_line}" -gt "${home_line}" ]]; then
+            fail "${f}: DOCKER_CONFIG is not exported before the HOME override"
         fi
     done
     if in_git; then

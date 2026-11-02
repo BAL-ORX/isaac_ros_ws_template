@@ -7,7 +7,7 @@ Everything that differs between projects lives in this directory. Nothing under
 in context.
 
 | File | Purpose |
-|---|---|
+| --- | --- |
 | `project.env` | Project identity: `PROJECT_NAME`, `REGISTRY`, `LAUNCH_PKG`, `LAUNCH_FILE` and `DEPLOY_TAG`. Every new project edits this file. |
 | `cyclone_profile.xml` | CycloneDDS network settings. To use a different file on one host, set `CYCLONEDDS_PROFILE=/path/to/other.xml`. |
 | `config.yaml` | Defaults for the project's code: launch arguments, ROS parameters and non-ROS settings. Also baked into the deploy image. The comment at the top of the file describes its sections and their priority. |

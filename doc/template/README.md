@@ -12,7 +12,7 @@ documentation in `doc/` or in the root `README.md`.
 ## Documentation
 
 | File | Read it when |
-|---|---|
+| --- | --- |
 | [`README.md`](README.md) | You use the workspace. Start here. |
 | [`ORX_PACKAGE_REGISTRY.md`](ORX_PACKAGE_REGISTRY.md) | You release a ROS package as a `.deb` so that other projects can depend on it. |
 | [`ISAAC_ROS_SETUP.doclang.md`](ISAAC_ROS_SETUP.doclang.md) | You change the template itself, or debug how it drives the `isaac-ros` CLI. Written for maintainers and AI agents. |
@@ -32,7 +32,7 @@ changes. Your code stays on the host: the repository root is bind-mounted at
 visible on the other immediately.
 
 | Term | Meaning here |
-|---|---|
+| --- | --- |
 | `colcon` | The ROS 2 build tool. Builds `src/` into `build/` and `install/`. |
 | `rosdep` | Maps the dependencies in each `package.xml` to apt packages. Runs during the image build, never during `colcon build`. |
 | CycloneDDS | The ROS 2 middleware that carries messages between nodes and machines. |
@@ -88,7 +88,7 @@ To build if needed and launch, all from the host:
 ### What needs a rebuild
 
 | You changed | Run |
-|---|---|
+| --- | --- |
 | Python code or a launch file | nothing: `colcon` uses `--symlink-install` |
 | C++ code | `./build_package_orx.sh` |
 | A dependency in a `package.xml`, a Dockerfile in `config/docker/`, or an entrypoint addition | `./run_dev_orx.sh --rebuild` |
@@ -114,7 +114,7 @@ Every project-specific setting lives in `config/`. If a change seems to
 require editing `scripts/`, it almost certainly belongs in `config/` instead.
 
 | File | What it holds |
-|---|---|
+| --- | --- |
 | `config/project.env` | Project identity: `PROJECT_NAME`, `REGISTRY`, `LAUNCH_PKG`, `LAUNCH_FILE` and `DEPLOY_TAG`. |
 | `config/docker/Dockerfile.project` | apt or pip packages that no `package.xml` declares. |
 | `config/docker/Dockerfile.<key>` | Optional extra image layers, e.g. a camera SDK. See [Extra image layers](#extra-image-layers). |
@@ -148,7 +148,7 @@ Don't `COPY` repository files or run `rosdep install` in this file.
 The image is built in layers, each on top of the previous one:
 
 | Layer | Dockerfile | Contents |
-|---|---|---|
+| --- | --- | --- |
 | `isaac_ros` | shipped with the `isaac-ros` CLI | CUDA, ROS 2 Jazzy, Isaac ROS |
 | `orx` | `scripts/docker/Dockerfile.orx` | CycloneDDS, BAL-ORX package sources, `rosdep install` for every `src/**/package.xml`, entrypoint additions |
 | *vendor* (optional) | `config/docker/Dockerfile.<key>` | heavy project-specific installs, e.g. a ZED SDK |
@@ -201,6 +201,9 @@ repository.
 ./scripts/deploy.sh push    # build, then push to <REGISTRY>
 ```
 
+`push` adds this machine's platform to the tag and keeps the other one, so a
+workstation and a Jetson can each push, and each pulls its own image back.
+
 Run it on any machine:
 
 ```bash
@@ -214,7 +217,7 @@ discovery reach the host's network, just as the dev container does.
 has a baked-in default that `docker run` can override:
 
 | To change | Add |
-|---|---|
+| --- | --- |
 | Launch file | `-e LAUNCH_FILE=other.launch.py` |
 | ROS domain | `-e ROS_DOMAIN_ID=5` |
 | DDS profile | `-v /host/dds.xml:/workspaces/isaac_ros-dev/config/cyclone_profile.xml:ro` |
@@ -225,11 +228,12 @@ has a baked-in default that `docker run` can override:
 chooses which of them run. Only `doctor` is switched on by default.
 
 | Pipeline | What it does |
-|---|---|
+| --- | --- |
 | `doctor` | Runs `./scripts/doctor.sh`. On by default. |
 | `lint` | Runs `shellcheck` over the shell scripts and `yamllint` over the YAML. |
 | `colcon` | Runs `colcon build`, then `colcon test`, which also runs `ament_lint`. |
-| `image` | Builds and pushes the `:dev` and `:deploy` images. Needs a shell runner with Docker and the `isaac-ros` CLI. |
+| `image-dev` | Builds and pushes the `:dev` image when its inputs change, or on a schedule. Needs a shell runner with Docker and the `isaac-ros` CLI. |
+| `image-deploy` | Builds the `:deploy` image once the tests pass, and pushes it on a tag. Needs a shell runner with Docker. |
 | `package` | Builds `.deb`s on a git tag and publishes them to the [ORX package registry](ORX_PACKAGE_REGISTRY.md). |
 
 To switch a pipeline on:
@@ -254,7 +258,7 @@ runner requirement.
 ## Troubleshooting
 
 | Symptom | What to do |
-|---|---|
+| --- | --- |
 | `ERROR: the image build for '<PROJECT_NAME>' failed` | Read the build log above the message. No container starts, so you never land in a stale image. |
 | The build log shows `nvcr.io ... not found`, `NAME_INVALID`, or a buildx warning about `/etc/isaac-ros-cli` | Ignore it. This is harmless noise from the CLI, and the build continues. |
 | `failed to increase socket receive buffer size` | Raise the host limit: `sudo sysctl -w net.core.rmem_max=10485760 net.core.rmem_default=10485760`. To make it permanent, add both settings to `/etc/sysctl.d/99-cyclonedds.conf`. |
@@ -307,7 +311,7 @@ Run `./scripts/doctor.sh` after every change to `scripts/`. The
 ## Command reference
 
 | Task | Command | Where |
-|---|---|---|
+| --- | --- | --- |
 | Start or attach to the dev container | `./run_dev_orx.sh` | host |
 | Rebuild the image, then start | `./run_dev_orx.sh --rebuild` | host |
 | Make sure the image exists, without starting | `./run_dev_orx.sh [--rebuild] --build-only` | host |

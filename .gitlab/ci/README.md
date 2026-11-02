@@ -19,21 +19,57 @@ explains the design.
 | `doctor.gitlab-ci.yml` | `scripts/doctor.sh`. On by default. | docker | Nothing beyond `ubuntu:24.04`, `git` and `git-lfs`. |
 | `lint.gitlab-ci.yml` | `shellcheck` and `yamllint` | docker | Nothing; both come from apt. |
 | `colcon.gitlab-ci.yml` | `colcon build`, then `colcon test` | docker | Pull access to `$ORX_DEV_IMAGE`. |
-| `image.gitlab-ci.yml` | Build and push the `:dev` and `:deploy` images | **shell** | Docker, isaac-ros-cli >= 2.4.0, push access to the registry. |
+| `image-dev.gitlab-ci.yml` | Build and push the `:dev` image when its inputs change, or on a schedule | **shell** | Docker, isaac-ros-cli >= 2.4.0, push access to the registry. |
+| `image-deploy.gitlab-ci.yml` | Build the `:deploy` image on `:dev` once the tests pass, and push it | **shell** | Docker, pull access to `$ORX_DEV_IMAGE`, push access to the registry. |
 | `package.gitlab-ci.yml` | Build `.deb`s on a tag and publish them | docker | Pull access to `$ORX_DEV_IMAGE`, and `$DEPLOY_TOKEN`. |
 
-Only `image` needs a provisioned host. The `isaac-ros` CLI that builds the dev
-image is installed on the host, which a docker-executor job cannot provide.
-Its images are architecture-specific, so `$ORX_ARCH_TAG` decides which platform
-a pipeline produces. To publish both, run the pipeline on a runner of each
-architecture.
+Only the image pipelines need a provisioned host. The `isaac-ros` CLI that
+builds the dev image is installed on the host, which a docker-executor job
+cannot provide, and the deploy image is a plain `docker build`. The images are
+architecture-specific, so `$ORX_ARCH_TAG` decides which platform a pipeline
+produces. To publish both, run the pipeline on a runner of each architecture.
+
+Both runs share one tag. Each pushes `<tag>-amd64` or `<tag>-arm64`, then
+rebuilds `<tag>` as a multi-arch manifest list of whichever of the two exist
+(`isaac_infra::push_multiarch` in `scripts/lib/common.sh`). A pull of `:dev` or
+`:deploy` therefore gets the puller's platform, on a runner and on a
+developer's machine alike, and fails with "no matching manifest" rather than
+fetching the wrong one if that platform was never pushed. The per-arch tags are
+what each run rebuilds the shared tag from, so never delete them by hand.
+
+Building the images is expensive, so neither runs on every push:
+
+| Job | Default branch | Other branches | Tag | Schedule (default branch) |
+|---|---|---|---|---|
+| `image:dev` | Build and push `:dev`, if an input changed | Build and push `:dev-<branch>`, if an input differs from the default branch | — | Build and push `:dev` |
+| `image:deploy` | Manual: build and push | — | Build and push | Build only |
+
+The inputs are listed at the top of `image-dev.gitlab-ci.yml`. A schedule picks
+up changes that no commit records, such as a new base image or a new package in
+the ORX apt repo. Create one under *Build → Pipeline schedules*, e.g. nightly on
+the default branch. *Run pipeline* on the default branch also rebuilds `:dev`.
+
+A branch that changes the image runs its tests in its own `:dev-<branch>`
+image. `image:dev` passes the name on to later jobs as `$ORX_DEV_IMAGE`. Those
+tags accumulate, so add a cleanup policy under *Settings → Packages and
+registries → Container registry cleanup policies*: remove tags matching
+`dev-.+` older than 14 days, and keep tags matching
+`(dev|deploy)(-amd64|-arm64)?`, with `deploy` replaced by your `DEPLOY_TAG`.
+The keep rule must cover the per-arch tags, or the next run of one platform
+drops the other from `:dev`. The tags are
+cheap until then, because the registry stores each layer once and a branch
+image shares all but its top layers with `:dev`.
 
 ## Stages
 
 The root `.gitlab-ci.yml` declares the stages `lint`, `build`, `test` and
-`deploy`, and every template uses only those. A project that replaces the root
-file must keep these stage names, or GitLab rejects the config with
-"job ... has stage ... that does not exist".
+`deploy`, and every template uses only those, plus GitLab's built-in `.pre`. A
+project that replaces the root file must keep these stage names, or GitLab
+rejects the config with "job ... has stage ... that does not exist".
+
+`image:dev` runs in `.pre`, so the `:dev` image that every later job pulls is
+already up to date when they start. `image:deploy` runs in `deploy`, so it runs
+only after `colcon:test` has passed.
 
 ## Variables
 
@@ -43,9 +79,9 @@ Set these in the root `.gitlab-ci.yml`, or per project in
 | Variable | Used by | What it is |
 |----------|---------|------------|
 | `ORX_DOCKER_TAG` | doctor, lint, colcon, package | Tag of any docker-executor runner. |
-| `ORX_SHELL_TAG` | image | Tag of a **shell**-executor runner with Docker and isaac-ros-cli >= 2.4.0. |
-| `ORX_ARCH_TAG` | colcon, image, package | `amd64` (workstation) or `arm64` (Jetson). |
-| `ORX_DEV_IMAGE` | colcon, package | The dev image the jobs run in. Must equal `${REGISTRY}/${PROJECT_NAME}:dev` from `config/project.env`. |
+| `ORX_SHELL_TAG` | image-dev, image-deploy | Tag of a **shell**-executor runner with Docker and isaac-ros-cli >= 2.4.0. |
+| `ORX_ARCH_TAG` | colcon, image-dev, image-deploy, package | `amd64` (workstation) or `arm64` (Jetson). |
+| `ORX_DEV_IMAGE` | colcon, image-deploy, package | The dev image the jobs run in. Must equal `${REGISTRY}/${PROJECT_NAME}:dev` from `config/project.env`. `image:dev` overrides it on branches that change the image, so set it in `.gitlab-ci.yml`, not as a project variable, which would take precedence. |
 | `ORX_PKG_DIR` | package | Package directory to release, e.g. `src/my_pkg`. No default. |
 | `DEPLOY_TOKEN` | package | `<token-name>:<token>` with `write_package_registry` scope on the rosdep_registry project. Set it masked **and** protected. |
 | `ORX_SHELLCHECK_PATHS` | lint | Paths searched for `*.sh`. |

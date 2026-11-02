@@ -38,11 +38,18 @@ cmd_release() {
     done
 
     cd "${pkg_dir}"
-    catkin_generate_changelog -y
+    # --all backfills the changelog from existing tags on the first release.
+    local all_flag=""
+    [[ -f CHANGELOG.rst ]] || all_flag="--all"
+    catkin_generate_changelog ${all_flag} -y
+    read -rp "[release] Review/edit ${pkg_dir}/CHANGELOG.rst, then press Enter to commit it (Ctrl-C to abort) "
+    # catkin_prepare_release refuses to run with an uncommitted changelog.
+    git add CHANGELOG.rst
+    git diff --cached --quiet || git commit -m "Update changelog"
     if [[ -n "${version}" ]]; then
-        catkin_prepare_release --version "${version}" ${push_flag} -y
+        catkin_prepare_release --version "${version}" ${push_flag}
     else
-        catkin_prepare_release --bump "${bump}" ${push_flag} -y
+        catkin_prepare_release --bump "${bump}" ${push_flag}
     fi
     [[ -z "${push_flag}" ]] || echo "[release] Not pushed — run 'git push --follow-tags' in ${pkg_dir} when ready (or rerun with --push)."
 }

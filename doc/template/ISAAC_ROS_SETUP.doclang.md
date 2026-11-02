@@ -72,8 +72,8 @@ file be generated instead of maintained by hand per project.
 | `NIC` | Host network interface name (e.g. `eth0`, `enp10s0`). Find with `ip link`. |
 | `CACHED` | `cached_isaac_run_dev_image_local:latest`, the machine-global tag that `isaac-ros activate --use-cached-build-image` starts from. Written as late as possible, just before activate, to shrink the race window between projects. |
 | `CACHED_LOCAL` | Project-specific tag `cached_isaac_run_dev_image_local_${PROJECT_NAME}:latest`. Used for all image resolution and consistency checks; copied to `CACHED` only at the last moment. |
-| `DEV_IMAGE` | Registry image `${REGISTRY}/${PROJECT_NAME}:dev`. |
-| `DEPLOY_IMAGE` | Registry image `${REGISTRY}/${PROJECT_NAME}:${DEPLOY_TAG}`. Runnable with no repository present. |
+| `DEV_IMAGE` | Registry image `${REGISTRY}/${PROJECT_NAME}:dev`. A multi-arch tag (see "Multi-arch tags"). |
+| `DEPLOY_IMAGE` | Registry image `${REGISTRY}/${PROJECT_NAME}:${DEPLOY_TAG}`. Runnable with no repository present. A multi-arch tag, like `DEV_IMAGE`. |
 | `IMAGE_KEY_ORDER` / `IMAGE_CONTEXT_OVERRIDES` | Bash globals set by `isaac_infra::discover_image_keys` in `scripts/lib/common.sh`: the ordered layer keys and their `context_overrides`. Computed from what is on disk on every invocation. |
 | `CYCLONEDDS_PROFILE` | Optional host environment variable: absolute path to an external CycloneDDS XML file to mount into the container. |
 | entrypoint addition | A `NN-name.sh` script in `scripts/entrypoint_additions/` (`00`-`49`) or `config/entrypoint_additions/` (`50`-`99`), run at container start. See "Entrypoint additions". |
@@ -98,7 +98,8 @@ WORKSPACE/
 │   ├── doctor.gitlab-ci.yml    — scripts/doctor.sh (on by default)
 │   ├── lint.gitlab-ci.yml      — shellcheck + yamllint
 │   ├── colcon.gitlab-ci.yml    — colcon build + colcon test (incl. ament_lint)
-│   ├── image.gitlab-ci.yml     — build/push the :dev and :deploy images
+│   ├── image-dev.gitlab-ci.yml — build/push the :dev image when its inputs change
+│   ├── image-deploy.gitlab-ci.yml — build/push the :deploy image after the tests
 │   └── package.gitlab-ci.yml   — build/publish .debs to the ORX registry
 │
 ├── config/                     — VISIBLE, project-specific
@@ -482,6 +483,13 @@ unconditional mount has a target. X11 forwarding does not rely on it:
 through `config/dockerargs`. `setup_xauth` reads the real `~/.Xauthority`, which
 is why the `HOME` override must come **after** it (C20).
 
+The override covers every later command in the script, not just
+`isaac-ros activate`. The Docker CLI keeps registry logins and buildx builders
+in `$DOCKER_CONFIG`, which defaults to `$HOME/.docker`. Left unset, it follows
+`HOME` into the empty directory: `docker pull` of a private `DEV_IMAGE` then
+fails as anonymous, and `run_dev.sh` falls back to a full local build. Both scripts therefore export `DOCKER_CONFIG` to the real
+`~/.docker` (unless already set) just before moving `HOME` (C20).
+
 ## Known CLI noise during image builds
 
 A `--rebuild` prints several errors and warnings that do not fail the build.
@@ -604,7 +612,8 @@ run, and one that never publishes `.deb`s has no use for the registry jobs.
 | `doctor` | lint | docker | `scripts/doctor.sh`. **On by default.** |
 | `lint` | lint | docker | `shellcheck` over the bash, `yamllint` over the YAML. |
 | `colcon` | build, test | docker, in `$ORX_DEV_IMAGE` | `scripts/build_package.sh`, then `colcon test`. |
-| `image` | build, deploy | **shell**, with docker and isaac-ros-cli | `./run_dev_orx.sh --rebuild --build-only`, then `scripts/deploy.sh`. |
+| `image-dev` | .pre | **shell**, with docker and isaac-ros-cli | `./run_dev_orx.sh --rebuild --build-only`, then push `:dev`, or `:dev-<branch>` off the default branch. |
+| `image-deploy` | deploy | **shell**, with docker | `docker pull $ORX_DEV_IMAGE`, then `scripts/deploy.sh`. |
 | `package` | build, deploy | docker, in `$ORX_DEV_IMAGE` | `scripts/package_registry.sh build`/`publish` on a tag. |
 
 `doctor` is the one exception to opt-in. The other pipelines automate things a
@@ -617,17 +626,37 @@ Two properties of GitLab shape these templates:
 - **`image:` is resolved before any script runs**, so a job cannot source
   `config/project.env` to learn the dev image's name. `.gitlab-ci.yml` restates
   it as `ORX_DEV_IMAGE`, and C24 keeps the two in agreement.
-- **`needs:` does not pin a job to the runner that produced its images.** Each
-  `image` job therefore rebuilds instead of reusing a previous job's local
-  tags, which may be stale or absent on another host; pushing them would
-  publish the wrong image. Docker's layer cache makes the repeat cheap when the
-  runner is in fact the same.
+- **`needs:` does not pin a job to the runner that produced its images.** Jobs
+  therefore exchange images through the registry, never through a runner's
+  local tags, which may be stale or absent on another host. `image:dev` pushes
+  in `.pre`, before any job pulls `$ORX_DEV_IMAGE`, and `image:deploy` pulls it
+  again rather than trusting a local copy. A branch that changes the image
+  pushes `:dev-<branch>` and hands that name to later jobs through a dotenv
+  report, so its tests run in its own image without replacing `:dev`.
 
-Only `image` needs a provisioned host, because the `isaac-ros` CLI that builds
-the dev image is installed on the host. Its images are architecture-specific,
-so `$ORX_ARCH_TAG` decides which platform a pipeline produces; covering both
-means running it on a runner of each architecture. `.gitlab/ci/README.md`
+The dev image is expensive to build, so `image:dev` runs only when one of its
+inputs changes, or on a scheduled pipeline, which picks up base-image and ORX
+apt-repo updates that no commit records. The deploy image is only worth
+building once the tests have passed, so `image:deploy` runs in the last stage.
+
+Only the image pipelines need a provisioned host, because the `isaac-ros` CLI
+that builds the dev image is installed on the host. The images are
+architecture-specific, so `$ORX_ARCH_TAG` decides which platform a pipeline
+produces; covering both means running it on a runner of each architecture. `.gitlab/ci/README.md`
 holds the full variable and runner contract.
+
+### Multi-arch tags
+
+An amd64 workstation and an arm64 Jetson both pull `DEV_IMAGE` by the same
+name, so every pushed image tag is a manifest list rather than a single image.
+`isaac_infra::push_multiarch` pushes the local image as `<tag>-<arch>`, with
+`<arch>` read from the image itself, then recreates `<tag>` with
+`docker buildx imagetools create` from every `<tag>-amd64`/`<tag>-arm64` the
+registry holds. A push therefore replaces only its own platform, and Docker
+resolves `<tag>` to the puller's platform. The per-arch tags are the source of
+truth, so a registry cleanup policy must keep them. The update is
+read-modify-write, so the CI image jobs share one project-wide
+`resource_group`, which also serialises the two architectures.
 
 
 # @operations
@@ -660,9 +689,9 @@ there on is forwarded to `isaac-ros activate`.
 5. Build with `isaac_infra::activate_build --build-local`
    (`isaac-ros activate --build-only --build-local` with
    `ISAAC_ROS_WS=WORKSPACE/scripts`). On success, tag the result as both
-   `CACHED_LOCAL` and `DEV_IMAGE`, then remove
-   `nvcr.io/nvidia/isaac/ros[:/]*-amd64*` images whose ID no longer matches. On
-   failure, abort (C10e).
+   `CACHED_LOCAL` and `DEV_IMAGE`. With `--rebuild`, also untag every
+   `nvcr.io/nvidia/isaac/ros[:/]*` tag whose ID matches the new image, since
+   it only duplicates `CACHED_LOCAL`. On failure, abort (C10e).
 6. `isaac_infra::consistency_guard`: if `CACHED_LOCAL` and `DEV_IMAGE` differ
    by image ID (e.g. CI pushed a newer image), repoint `CACHED_LOCAL` to
    `DEV_IMAGE`. Instant, no network. With `--build-only`, exit 0 here.
@@ -673,7 +702,7 @@ there on is forwarded to `isaac-ros activate`.
    workspace root.
 
 `--build-only` exists for CI, which has no terminal to attach (see
-`.gitlab/ci/image.gitlab-ci.yml`), and for preparing an image without
+`.gitlab/ci/image-dev.gitlab-ci.yml`), and for preparing an image without
 occupying a shell. It deliberately stops before `stamp_global_cache`: `CACHED`
 exists to hand an image to the launch pass, and writing it when no launch
 follows would repoint another project's concurrent `run_dev`/`launch` at this
@@ -721,11 +750,17 @@ ros2 launch <LAUNCH_PKG> <LAUNCH_FILE>           # inside the container
 
 ```bash
 ./run_dev_orx.sh --rebuild
-docker push ${REGISTRY}/${PROJECT_NAME}:dev   # so teammates can pull instead of build
 ```
 
 Needed after changing a `package.xml` dependency, any Dockerfile, or an
-entrypoint addition.
+entrypoint addition. To let teammates pull instead of build, push it with
+`isaac_infra::push_multiarch` (as `image-dev` does), never a plain
+`docker push`, which would replace the other platform's image:
+
+```bash
+( . config/project.env && . scripts/lib/common.sh \
+    && isaac_infra::push_multiarch "${REGISTRY}/${PROJECT_NAME}:dev" )
+```
 
 ## Operation: build and push the standalone deploy image
 
@@ -737,7 +772,8 @@ entrypoint addition.
 Builds `scripts/docker/Dockerfile.deploy` with the workspace root as context
 (`.dockerignore` excludes `build/ install/ log/ .git/`), passing
 `BASE_IMAGE=DEV_IMAGE` and `LAUNCH_PKG`/`LAUNCH_FILE` as build args, and tags
-the result `DEPLOY_IMAGE`. The README covers
+the result `DEPLOY_IMAGE`. `push` publishes it with
+`isaac_infra::push_multiarch` (see "Multi-arch tags"). The README covers
 [running it](README.md#deploying).
 
 ## Operation: switch on a CI pipeline
@@ -881,7 +917,7 @@ environment.
 | C16 | `image_key_order` in `scripts/.build_image_layers.yaml` MUST contain exactly one list entry (a dot-joined string); the isaac-ros CLI silently ignores any further entries. |
 | C18 | The `CONFIG_DOCKER_SEARCH_DIRS` entries that `isaac_infra::render_common_config` writes MUST be a fixed, literal list of directories, never a glob such as `src/*/docker`: the CLI's `resolve_dockerfiles()` tests each entry literally and does not expand globs. See "Layer discovery". |
 | C19 | `scripts/TEMPLATE_VERSION` MUST exist, contain a single semver-shaped line, and be bumped only by the template repo's maintainer in the same commit as the change it describes. Never bumped downstream, and never accompanied by a changelog file: the git history of the template's `template/main` records *why*, the file only *that* and *how much*. |
-| C20 | `scripts/run_dev.sh` and `scripts/launch.sh` MUST export `HOME` to `isaac_infra::isolated_home`'s directory before every `isaac-ros activate` call, and only after any `isaac_infra::setup_xauth` call in the same script, which needs the real host `$HOME`. See "Host `$HOME` isolation". `scripts/.isaac-home/` MUST be gitignored. |
+| C20 | `scripts/run_dev.sh` and `scripts/launch.sh` MUST export `HOME` to `isaac_infra::isolated_home`'s directory before every `isaac-ros activate` call, and only after any `isaac_infra::setup_xauth` call in the same script, which needs the real host `$HOME`. Before that override, each MUST export `DOCKER_CONFIG` (defaulting to the real `$HOME/.docker`), or every `docker` call after it loses the user's registry logins. See "Host `$HOME` isolation". `scripts/.isaac-home/` MUST be gitignored. |
 | C21 | Every `*.sh` file in `scripts/entrypoint_additions/` or `config/entrypoint_additions/` MUST match `NN-name.sh` (a two-digit numeric prefix). |
 | C22 | Files in `scripts/entrypoint_additions/` MUST use prefixes `00`-`49`, and files in `config/entrypoint_additions/` prefixes `50`-`99`, so that template scripts always run before project scripts. |
 | C23 | No basename may appear in both `scripts/entrypoint_additions/` and `config/entrypoint_additions/`, since a `COPY` from the second directory would silently overwrite the first. C21-C23 are enforced by `isaac_infra::check_entrypoint_additions`, called identically from `scripts/run_dev.sh` and `scripts/launch.sh` (C12-style centralisation). |

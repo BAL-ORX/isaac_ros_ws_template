@@ -5,7 +5,8 @@
 #
 # Usage:
 #   ./scripts/deploy.sh build   # build only, tag locally
-#   ./scripts/deploy.sh push    # build + push to registry
+#   ./scripts/deploy.sh push    # build + push to registry, as this platform's
+#                               # half of a multi-arch tag
 #
 # Prerequisite: ./run_dev_orx.sh (or --rebuild) must have been run at least
 # once, so ${REGISTRY}/${PROJECT_NAME}:dev exists locally as the base image.
@@ -14,6 +15,7 @@ set -euo pipefail
 
 WORKSPACE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "${WORKSPACE}/config/project.env"
+source "${WORKSPACE}/scripts/lib/common.sh"
 
 DEV_IMAGE="${REGISTRY}/${PROJECT_NAME}:dev"
 DEPLOY_IMAGE="${REGISTRY}/${PROJECT_NAME}:${DEPLOY_TAG:-deploy}"
@@ -38,5 +40,5 @@ docker build \
 
 if [[ "${ACTION}" == "push" ]]; then
     echo "[deploy] Pushing ${DEPLOY_IMAGE}..."
-    docker push "${DEPLOY_IMAGE}"
+    isaac_infra::push_multiarch "${DEPLOY_IMAGE}"
 fi

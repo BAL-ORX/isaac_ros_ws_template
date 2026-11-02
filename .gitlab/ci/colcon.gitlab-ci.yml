@@ -6,8 +6,9 @@
 #
 # Requires:
 #   - a docker-executor runner ($ORX_DOCKER_TAG, $ORX_ARCH_TAG)
-#   - $ORX_DEV_IMAGE present in the registry (see image.gitlab-ci.yml), and the
-#     runner authorised to pull it
+#   - $ORX_DEV_IMAGE present in the registry (see image-dev.gitlab-ci.yml), and the
+#     runner authorised to pull it. On a branch that changes the image,
+#     image-dev.gitlab-ci.yml points $ORX_DEV_IMAGE at that branch's build.
 #
 # `colcon test` is also where ROS package linting happens: a package that
 # declares ament_lint_auto + ament_lint_common as <test_depend>s runs
@@ -39,6 +40,10 @@ colcon:test:
   stage: test
   needs:
     - colcon:build
+    # Carries image:dev's $ORX_DEV_IMAGE; a dotenv report only reaches the jobs
+    # that need it, and colcon:build's need would otherwise exclude it.
+    - job: image:dev
+      optional: true
   script:
     # Sourced before the strict-mode-free part of the job: ROS setup scripts
     # reference unset variables, which is fine here but fatal under `set -u`.

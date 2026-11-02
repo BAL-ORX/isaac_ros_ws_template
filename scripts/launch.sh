@@ -81,6 +81,9 @@ isaac_infra::setup_xauth
 # HOME override for the `isaac-ros activate` call below — see
 # isaac_infra::isolated_home. Must come after setup_xauth, which reads the
 # real ~/.Xauthority via `xauth nlist`.
+# Docker reads registry logins and buildx builders from $DOCKER_CONFIG, which
+# defaults to ~/.docker; pin the real one so the HOME override cannot hide them.
+export DOCKER_CONFIG="${DOCKER_CONFIG:-${HOME}/.docker}"
 HOME="$(isaac_infra::isolated_home)"
 export HOME
 

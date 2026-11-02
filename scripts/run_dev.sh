@@ -22,7 +22,7 @@ set -euo pipefail
 # first unrecognised argument, so everything after it reaches `isaac-ros
 # activate` untouched. --build-only stops after the image is resolved, which is
 # what lets CI (and a pre-warm run) produce the image without a container — see
-# .gitlab/ci/image.gitlab-ci.yml.
+# .gitlab/ci/image-dev.gitlab-ci.yml.
 REBUILD=false
 START=true
 while [[ $# -gt 0 ]]; do
@@ -59,9 +59,12 @@ export DOCKER_ARGS_FILE
 
 isaac_infra::setup_xauth
 
-# HOME override for the remainder of this script, scoped to the `isaac-ros
-# activate` subprocess calls below — see isaac_infra::isolated_home. Must come
-# after setup_xauth, which reads the real ~/.Xauthority via `xauth nlist`.
+# HOME override for the remainder of this script, for the `isaac-ros activate`
+# calls below — see isaac_infra::isolated_home. Must come after setup_xauth,
+# which reads the real ~/.Xauthority via `xauth nlist`.
+# Docker reads registry logins and buildx builders from $DOCKER_CONFIG, which
+# defaults to ~/.docker; pin the real one so the HOME override cannot hide them.
+export DOCKER_CONFIG="${DOCKER_CONFIG:-${HOME}/.docker}"
 HOME="$(isaac_infra::isolated_home)"
 export HOME
 

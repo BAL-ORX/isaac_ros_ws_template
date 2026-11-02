@@ -38,8 +38,11 @@ include:
   # colcon build + colcon test (which is also where ament_lint runs).
   # - local: .gitlab/ci/colcon.gitlab-ci.yml
 
-  # Build the dev and standalone deploy images and push them to the registry.
-  # - local: .gitlab/ci/image.gitlab-ci.yml
+  # Build and push the dev image when its inputs change, or on a schedule.
+  # - local: .gitlab/ci/image-dev.gitlab-ci.yml
+
+  # Build and push the standalone deploy image, once the tests have passed.
+  # - local: .gitlab/ci/image-deploy.gitlab-ci.yml
 
   # Build .deb packages on a tag and publish them to the ORX rosdep registry.
   # - local: .gitlab/ci/package.gitlab-ci.yml

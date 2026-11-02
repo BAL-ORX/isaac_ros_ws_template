@@ -4,7 +4,7 @@
 #
 # Requires:
 #   - a docker-executor runner ($ORX_DOCKER_TAG, $ORX_ARCH_TAG)
-#   - $ORX_DEV_IMAGE present in the registry (see image.gitlab-ci.yml)
+#   - $ORX_DEV_IMAGE present in the registry (see image-dev.gitlab-ci.yml)
 #   - $ORX_PKG_DIR set to the package to release (below)
 #   - $DEPLOY_TOKEN as a masked, protected CI/CD variable, in the form
 #     "<token-name>:<token>", with write_package_registry scope on the

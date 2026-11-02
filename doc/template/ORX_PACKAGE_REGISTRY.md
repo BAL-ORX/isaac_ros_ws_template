@@ -34,7 +34,7 @@ can read it without a token. Writing requires a `DEPLOY_TOKEN` with the
 `write_package_registry` scope on the `rosdep_registry` project.
 
 | Namespace | Holds | Used by |
-|---|---|---|
+| --- | --- | --- |
 | `generic/noble-amd64/main/` | amd64 `.deb`s and their apt index | x86-64 workstations |
 | `generic/noble-arm64/main/` | arm64 `.deb`s and their apt index | Jetson (the datahub) |
 | `generic/rosdep-index/main/bal-orx.yaml` | rosdep key → `.deb` name, for all platforms | `rosdep` everywhere |
@@ -99,10 +99,14 @@ changes.
 ./scripts/package_registry.sh release <pkg_dir> [--bump major|minor|patch | --version X.Y.Z] [--push]
 ```
 
-Runs `catkin_generate_changelog` and `catkin_prepare_release`. It updates
-`CHANGELOG.rst` from the git log, bumps `<version>` in `package.xml` (by
-default `--bump patch`), commits and tags. It pushes only with `--push`.
-Otherwise, push yourself with `git push --follow-tags`.
+Runs `catkin_generate_changelog` and `catkin_prepare_release`, interactively.
+It updates `CHANGELOG.rst` from the git log (with `--all` on the first
+release), then pauses so you can clean up the `Forthcoming` section before it
+commits the changelog. `catkin_prepare_release` then asks you to confirm, bumps
+`<version>` in `package.xml` (by default `--bump patch`), commits and tags. It
+pushes only with `--push`. Otherwise, push yourself with
+`git push --follow-tags`. `<pkg_dir>` must be the root of the package's git
+repository.
 
 Run it once per version, on any host. Every platform then builds from the same
 tag.
@@ -120,7 +124,7 @@ defaults that are correct on both platforms. Set them only when
 cross-building:
 
 | Variable | Default |
-|---|---|
+| --- | --- |
 | `ROS_DISTRO` | `jazzy` |
 | `OS_NAME` | `ubuntu` |
 | `OS_VERSION` | `noble` |
