@@ -1,5 +1,5 @@
 # shellcheck configuration — used by `shellcheck` locally and by the
-# lint:shell job in .gitlab/ci/lint.gitlab-ci.yml.
+# lint:shell job in scripts/ci/lint.gitlab-ci.yml.
 
 # ROS setup scripts are addressed through $ROS_DISTRO, so their path is only
 # known at runtime and shellcheck can neither follow nor verify them.

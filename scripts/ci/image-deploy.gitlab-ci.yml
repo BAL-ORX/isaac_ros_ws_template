@@ -7,6 +7,7 @@
 #   - a SHELL-executor runner ($ORX_SHELL_TAG, $ORX_ARCH_TAG) with docker; the
 #     Isaac ROS CLI is not needed
 #   - $ORX_DEV_IMAGE present in the registry (see image-dev.gitlab-ci.yml)
+#   - job-token access to any git submodules (see scripts/ci/README.md)
 #
 # It runs in the deploy stage, so only once every earlier stage — colcon:test
 # in particular — has passed. It builds on the registry's :dev, i.e. the image
@@ -24,6 +25,8 @@ image:deploy:
     - $ORX_ARCH_TAG
   variables:
     ORX_IMAGE_PUSH: "false"
+    # Dockerfile.deploy copies and builds src/, submodules included.
+    GIT_SUBMODULE_STRATEGY: recursive
   before_script:
     - echo "$CI_REGISTRY_PASSWORD"
       | docker login --username "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"

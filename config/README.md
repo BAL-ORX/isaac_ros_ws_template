@@ -21,6 +21,6 @@ Changes in `docker/` or `entrypoint_additions/` take effect only after
 
 One project-specific file lives outside this directory. The workspace root's
 `.gitlab-ci.yml` holds the CI variables and decides which pipelines in
-`.gitlab/ci/` are switched on. It has to sit at the root, because that is the
+`scripts/ci/` are switched on. It has to sit at the root, because that is the
 only place GitLab looks for it. See
-[`.gitlab/ci/README.md`](../.gitlab/ci/README.md).
+[`scripts/ci/README.md`](../scripts/ci/README.md).

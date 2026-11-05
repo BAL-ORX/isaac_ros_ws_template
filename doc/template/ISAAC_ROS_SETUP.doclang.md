@@ -33,7 +33,7 @@ the container without rebuilding the image.
 config/         — VISIBLE. Everything that differs between projects.
 .gitlab-ci.yml  — VISIBLE. The one project file outside config/; GitLab only looks at the root.
 scripts/        — HIDDEN. Generic mechanism, identical in every project, never hand-edited.
-.gitlab/ci/     — HIDDEN. Opt-in CI pipeline templates, same rules as scripts/.
+                  Includes the opt-in CI pipeline templates in scripts/ci/.
 doc/template/   — Template documentation, identical in every project.
 ```
 
@@ -93,15 +93,6 @@ WORKSPACE/
 │                                 pipelines are switched on (see "CI/CD pipelines")
 ├── .shellcheckrc, .yamllint    — lint rules, shared by CI and local runs
 │
-├── .gitlab/ci/                 — HIDDEN, fixed mechanism: opt-in pipeline templates
-│   ├── README.md               — variables, runners, the opt-in contract
-│   ├── doctor.gitlab-ci.yml    — scripts/doctor.sh (on by default)
-│   ├── lint.gitlab-ci.yml      — shellcheck + yamllint
-│   ├── colcon.gitlab-ci.yml    — colcon build + colcon test (incl. ament_lint)
-│   ├── image-dev.gitlab-ci.yml — build/push the :dev image when its inputs change
-│   ├── image-deploy.gitlab-ci.yml — build/push the :deploy image after the tests
-│   └── package.gitlab-ci.yml   — build/publish .debs to the ORX registry
-│
 ├── config/                     — VISIBLE, project-specific
 │   ├── project.env             — PROJECT_NAME, REGISTRY, LAUNCH_PKG, LAUNCH_FILE, DEPLOY_TAG
 │   ├── cyclone_profile.xml     — CycloneDDS network config
@@ -131,6 +122,15 @@ WORKSPACE/
     ├── docker/
     │   ├── Dockerfile.orx      — generic infra layer
     │   └── Dockerfile.deploy   — standalone deploy image, plain `docker build`
+    ├── ci/                     — opt-in GitLab pipeline templates
+    │   ├── README.md           — variables, runners, the opt-in contract, badges
+    │   ├── badge.sh            — writes doctor's template-version badge SVG
+    │   ├── doctor.gitlab-ci.yml       — scripts/doctor.sh (on by default)
+    │   ├── lint.gitlab-ci.yml         — shellcheck + yamllint
+    │   ├── colcon.gitlab-ci.yml       — colcon build + colcon test (incl. ament_lint)
+    │   ├── image-dev.gitlab-ci.yml    — build/push :dev when its inputs change
+    │   ├── image-deploy.gitlab-ci.yml — build/push :deploy after the tests
+    │   └── package.gitlab-ci.yml      — build/publish .debs to the ORX registry
     │
     │   Created by lib/common.sh and gitignored:
     ├── .isaac_ros_common-config     — Dockerfile search dirs, a literal list (C13, C18)
@@ -149,7 +149,30 @@ WORKSPACE/
 into the image, exported from `/etc/bash.bashrc`.
 `scripts/entrypoint_additions/02-orx.user.sh` prints both in a login banner and
 puts `PROJECT_NAME` in the prompt, so a shell shows which project's container
-it belongs to.
+it belongs to. The banner also compares the baked `TEMPLATE_VERSION` with the
+bind-mounted `scripts/TEMPLATE_VERSION` and warns if they differ: a template
+merge updates the workspace but not an image that is already built. The deploy
+image has no `scripts/` and skips the comparison.
+
+Both images also carry [OCI annotations](https://github.com/opencontainers/image-spec/blob/main/annotations.md)
+as labels, which the registry and `docker inspect` show without starting a
+container:
+
+| Label | Value |
+|-------|-------|
+| `org.opencontainers.image.title` | `PROJECT_NAME` |
+| `org.opencontainers.image.ref.name` | `PROJECT_NAME`, replacing the base image's `ubuntu` |
+| `org.opencontainers.image.version` | `git describe --tags` over the project's semver tags (`1.2.0`, `v1.2.0`; not `template/*`): `1.2.0` on the tagged commit, `1.2.0-4-gabc1234` after it, empty without one. Always set, replacing the base image's `24.04`. A shallow CI clone may not reach the tag. |
+| `org.opencontainers.image.created` | Build time, RFC 3339, UTC |
+| `org.opencontainers.image.source` | `$CI_PROJECT_URL`, or the `origin` remote as an https URL |
+| `org.opencontainers.image.revision` | The workspace's `HEAD` commit |
+| `ch.uzh.bal-orx.template.version` | `scripts/TEMPLATE_VERSION`; OCI defines no key for it |
+
+`isaac_infra::oci_label_args` produces them. `deploy.sh` passes them to its
+`docker build`. The dev image cannot get them from `Dockerfile.orx`, because
+`isaac-ros activate` passes no custom build args, so `run_dev.sh` stamps them
+on after the build with `isaac_infra::label_image`: a `FROM`-only build that
+changes the image config and adds no layer.
 
 ## The ORX package registry
 
@@ -176,7 +199,7 @@ location, mirroring the `scripts/`/`config/` split:
 
 | Directory | Owner | Prefixes | Ships with |
 |---|---|---|---|
-| `scripts/entrypoint_additions/` | template | `00`-`49` | `01-orx.sh` (re-asserts `ROS_DOMAIN_ID`, raises the DDS socket buffer, fixes home ownership), `02-orx.user.sh` (banner, prompt, ROS sourcing in `~/.bashrc`) |
+| `scripts/entrypoint_additions/` | template | `00`-`49` | `01-orx.sh` (re-asserts `ROS_DOMAIN_ID`, raises the DDS socket buffer, fixes home ownership), `02-orx.user.sh` (banner with template-version check, prompt, ROS sourcing in `~/.bashrc`) |
 | `config/entrypoint_additions/` | project | `50`-`99` | `50-example.sh`, a placeholder |
 
 The merged directory does not record which source a file came from, so
@@ -584,6 +607,10 @@ else:
     CYCLONEDDS_URI=/workspaces/isaac_ros-dev/config/cyclone_profile.xml
 ```
 
+A CI job runs in the image without that bind mount, so the baked-in path
+dangles. `colcon:test` therefore sets `CYCLONEDDS_URI` to empty, and CycloneDDS
+falls back to its built-in defaults.
+
 ## Standalone deploy image
 
 Built with plain `docker build`, never referenced from
@@ -600,17 +627,22 @@ Built with plain `docker build`, never referenced from
 
 ## CI/CD pipelines — opt-in templates
 
-The `scripts/`/`config/` split applies to CI too. `.gitlab/ci/*.gitlab-ci.yml`
-are fixed mechanism, never hand-edited per project. The workspace root's
-`.gitlab-ci.yml` is the project-specific file that switches them on, one
-`include: local:` line each. They ship switched off because forks differ in
-what they automate: a fork with no packages has nothing for `colcon test` to
-run, and one that never publishes `.deb`s has no use for the registry jobs.
+The `scripts/`/`config/` split applies to CI too. The pipeline templates,
+`scripts/ci/*.gitlab-ci.yml`, are part of `scripts/` and never hand-edited per
+project. The workspace root's `.gitlab-ci.yml` is the project-specific file
+that switches them on, one `include: local:` line each. They ship switched off
+because forks differ in what they automate: a fork with no packages has nothing
+for `colcon test` to run, and one that never publishes `.deb`s has no use for
+the registry jobs.
+
+A project's own jobs live outside `scripts/`, either in `.gitlab-ci.yml`
+itself or in files it includes from there, e.g. `.gitlab/ci/`. The template
+ships nothing under `.gitlab/ci/`, so a merge never touches them.
 
 | Pipeline | Stage(s) | Runner | What it does |
 |----------|----------|--------|--------------|
-| `doctor` | lint | docker | `scripts/doctor.sh`. **On by default.** |
-| `lint` | lint | docker | `shellcheck` over the bash, `yamllint` over the YAML. |
+| `doctor` | test, `needs: []` | docker | `scripts/doctor.sh`. **On by default.** |
+| `lint` | test, `needs: []` | docker | `shellcheck` over the bash, `yamllint` over the YAML. |
 | `colcon` | build, test | docker, in `$ORX_DEV_IMAGE` | `scripts/build_package.sh`, then `colcon test`. |
 | `image-dev` | .pre | **shell**, with docker and isaac-ros-cli | `./run_dev_orx.sh --rebuild --build-only`, then push `:dev`, or `:dev-<branch>` off the default branch. |
 | `image-deploy` | deploy | **shell**, with docker | `docker pull $ORX_DEV_IMAGE`, then `scripts/deploy.sh`. |
@@ -621,7 +653,7 @@ project may not do at all, but `doctor` verifies the contract that makes the
 project a fork of this template, and a fork that has drifted is the one least
 likely to switch it on.
 
-Two properties of GitLab shape these templates:
+Three properties of GitLab shape these templates:
 
 - **`image:` is resolved before any script runs**, so a job cannot source
   `config/project.env` to learn the dev image's name. `.gitlab-ci.yml` restates
@@ -633,17 +665,27 @@ Two properties of GitLab shape these templates:
   again rather than trusting a local copy. A branch that changes the image
   pushes `:dev-<branch>` and hands that name to later jobs through a dotenv
   report, so its tests run in its own image without replacing `:dev`.
+- **A cancelled job is not retried.** `.gitlab-ci.yml` sets
+  `workflow:auto_cancel:on_new_commit: interruptible`, so a new push cancels
+  only the older pipelines' `interruptible: true` jobs. `image:dev` is
+  interruptible only off the default branch. There, its `changes:` compares
+  against the default branch, so the next push rebuilds anything a cancelled
+  run would have. On the default branch, `changes:` compares against the
+  previous push, so a cancelled build would leave `:dev` stale until an input
+  changes again.
 
 The dev image is expensive to build, so `image:dev` runs only when one of its
 inputs changes, or on a scheduled pipeline, which picks up base-image and ORX
-apt-repo updates that no commit records. The deploy image is only worth
-building once the tests have passed, so `image:deploy` runs in the last stage.
+apt-repo updates that no commit records. `doctor` and `lint` need nothing from
+it, so they declare `needs: []` and start without waiting for `.pre`. The
+deploy image is only worth building once the tests have passed, so
+`image:deploy` runs in the last stage.
 
 Only the image pipelines need a provisioned host, because the `isaac-ros` CLI
 that builds the dev image is installed on the host. The images are
 architecture-specific, so `$ORX_ARCH_TAG` decides which platform a pipeline
-produces; covering both means running it on a runner of each architecture. `.gitlab/ci/README.md`
-holds the full variable and runner contract.
+produces; covering both means running it on a runner of each architecture.
+`scripts/ci/README.md` holds the full variable and runner contract.
 
 ### Multi-arch tags
 
@@ -688,10 +730,11 @@ there on is forwarded to `isaac-ros activate`.
      to step 6, on failure go to step 5.
 5. Build with `isaac_infra::activate_build --build-local`
    (`isaac-ros activate --build-only --build-local` with
-   `ISAAC_ROS_WS=WORKSPACE/scripts`). On success, tag the result as both
-   `CACHED_LOCAL` and `DEV_IMAGE`. With `--rebuild`, also untag every
-   `nvcr.io/nvidia/isaac/ros[:/]*` tag whose ID matches the new image, since
-   it only duplicates `CACHED_LOCAL`. On failure, abort (C10e).
+   `ISAAC_ROS_WS=WORKSPACE/scripts`). On success, `isaac_infra::label_image`
+   tags a labelled copy of the result as both `CACHED_LOCAL` and `DEV_IMAGE`
+   (see "Baked identity"). With `--rebuild`, also untag every
+   `nvcr.io/nvidia/isaac/ros[:/]*` tag whose ID matches the unlabelled build,
+   since it only duplicates `CACHED_LOCAL`. On failure, abort (C10e).
 6. `isaac_infra::consistency_guard`: if `CACHED_LOCAL` and `DEV_IMAGE` differ
    by image ID (e.g. CI pushed a newer image), repoint `CACHED_LOCAL` to
    `DEV_IMAGE`. Instant, no network. With `--build-only`, exit 0 here.
@@ -702,7 +745,7 @@ there on is forwarded to `isaac-ros activate`.
    workspace root.
 
 `--build-only` exists for CI, which has no terminal to attach (see
-`.gitlab/ci/image-dev.gitlab-ci.yml`), and for preparing an image without
+`scripts/ci/image-dev.gitlab-ci.yml`), and for preparing an image without
 occupying a shell. It deliberately stops before `stamp_global_cache`: `CACHED`
 exists to hand an image to the launch pass, and writing it when no launch
 follows would repoint another project's concurrent `run_dev`/`launch` at this
@@ -786,7 +829,8 @@ the result `DEPLOY_IMAGE`. `push` publishes it with
    `config/project.env`.
 3. Uncomment the pipeline's `include: local:` line.
 4. Add whatever that pipeline needs: `ORX_PKG_DIR` and a masked, protected
-   `DEPLOY_TOKEN` for `package`; nothing for `lint`.
+   `DEPLOY_TOKEN` for `package`; nothing for `lint`. Every pipeline that
+   builds `src/` also needs job-token access to each git submodule's project.
 5. Run `./scripts/doctor.sh`; C24 catches an `ORX_DEV_IMAGE` that disagrees.
 
 Commenting the `include` back out reverses it. Nothing else in the workspace

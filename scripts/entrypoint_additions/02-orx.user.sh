@@ -27,11 +27,18 @@ xterm*|rxvt*)
     ;;
 esac" >> ~/.bashrc
 
-# Echo the template version.
+# Echo the template version. The bind-mounted workspace's scripts/ can move to
+# a newer template while the image stays behind, e.g. after a template merge
+# without a rebuild; the deploy image has no scripts/ and skips the check.
 echo "
-# Check that the project name has been set
+# Show the image's template version, and warn if the workspace's differs
 if [ -n \"\${TEMPLATE_VERSION:-}\" ]; then
   echo -e \"\e[2mRunning container with TEMPLATE_VERSION \${TEMPLATE_VERSION}\e[0m\"
+  _orx_ws_version=\"\$(cat /workspaces/isaac_ros-dev/scripts/TEMPLATE_VERSION 2>/dev/null)\"
+  if [ -n \"\${_orx_ws_version}\" ] && [ \"\${_orx_ws_version}\" != \"\${TEMPLATE_VERSION}\" ]; then
+    echo -e \"\e[01;33mWARNING: \e[00;33mthe workspace is on template \${_orx_ws_version}, but this image was built from \${TEMPLATE_VERSION}. Run ./run_dev_orx.sh --rebuild on the host.\e[0m\"
+  fi
+  unset _orx_ws_version
 else
   echo -e \"\e[01;31mERROR: \e[00;31mTEMPLATE_VERSION is not set\e[0m\"
 fi" >> ~/.bashrc

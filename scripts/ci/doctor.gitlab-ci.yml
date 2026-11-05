@@ -13,7 +13,8 @@
 # so they are deliberately not run here.
 
 doctor:
-  stage: lint
+  stage: test
+  needs: []
   image: ubuntu:24.04
   tags:
     - $ORX_DOCKER_TAG
@@ -24,3 +25,9 @@ doctor:
     - apt-get install -y -qq --no-install-recommends git git-lfs
   script:
     - ./scripts/doctor.sh
+    - ./scripts/ci/badge.sh template "$(cat scripts/TEMPLATE_VERSION)" > template-version.svg
+  artifacts:
+    # Served as the template-version badge (see scripts/ci/README.md).
+    paths:
+      - template-version.svg
+  interruptible: true

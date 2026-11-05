@@ -1,10 +1,14 @@
-# `.gitlab/ci/` — CI pipeline templates
+# `scripts/ci/` — CI pipeline templates
 
-These are the template's GitLab CI/CD pipelines. Like `scripts/`, they are
-fixed mechanism and need no editing in a project. Unlike `scripts/`, they do
-nothing until a project switches them on in the workspace root's
+These are the template's GitLab CI/CD pipelines. Like the rest of `scripts/`,
+they are fixed mechanism and need no editing in a project. Unlike the rest,
+they do nothing until a project switches them on in the workspace root's
 `.gitlab-ci.yml`, which holds the variables and the `include:` list. To enable
 a pipeline, uncomment its line there; to disable it, comment the line out.
+
+A project's own jobs go in `.gitlab-ci.yml` itself, or in files it includes
+from there, e.g. `.gitlab/ci/my-job.gitlab-ci.yml`. The template ships nothing
+under `.gitlab/ci/`, so merging a template update never touches them.
 
 `doctor` is the exception and is on by default, because it catches a fork whose
 `scripts/`/`config/` contract has drifted. The
@@ -18,10 +22,10 @@ explains the design.
 |---|---|---|---|
 | `doctor.gitlab-ci.yml` | `scripts/doctor.sh`. On by default. | docker | Nothing beyond `ubuntu:24.04`, `git` and `git-lfs`. |
 | `lint.gitlab-ci.yml` | `shellcheck` and `yamllint` | docker | Nothing; both come from apt. |
-| `colcon.gitlab-ci.yml` | `colcon build`, then `colcon test` | docker | Pull access to `$ORX_DEV_IMAGE`. |
-| `image-dev.gitlab-ci.yml` | Build and push the `:dev` image when its inputs change, or on a schedule | **shell** | Docker, isaac-ros-cli >= 2.4.0, push access to the registry. |
-| `image-deploy.gitlab-ci.yml` | Build the `:deploy` image on `:dev` once the tests pass, and push it | **shell** | Docker, pull access to `$ORX_DEV_IMAGE`, push access to the registry. |
-| `package.gitlab-ci.yml` | Build `.deb`s on a tag and publish them | docker | Pull access to `$ORX_DEV_IMAGE`, and `$DEPLOY_TOKEN`. |
+| `colcon.gitlab-ci.yml` | `colcon build`, then `colcon test` | docker | Pull access to `$ORX_DEV_IMAGE`, and to any [submodules](#submodules). |
+| `image-dev.gitlab-ci.yml` | Build and push the `:dev` image when its inputs change, or on a schedule | **shell** | Docker, isaac-ros-cli >= 2.4.0, push access to the registry, access to any [submodules](#submodules). |
+| `image-deploy.gitlab-ci.yml` | Build the `:deploy` image on `:dev` once the tests pass, and push it | **shell** | Docker, pull access to `$ORX_DEV_IMAGE`, push access to the registry, access to any [submodules](#submodules). |
+| `package.gitlab-ci.yml` | Build `.deb`s on a tag and publish them | docker | Pull access to `$ORX_DEV_IMAGE`, `$DEPLOY_TOKEN`, access to any [submodules](#submodules). |
 
 Only the image pipelines need a provisioned host. The `isaac-ros` CLI that
 builds the dev image is installed on the host, which a docker-executor job
@@ -62,14 +66,63 @@ image shares all but its top layers with `:dev`.
 
 ## Stages
 
-The root `.gitlab-ci.yml` declares the stages `lint`, `build`, `test` and
-`deploy`, and every template uses only those, plus GitLab's built-in `.pre`. A
-project that replaces the root file must keep these stage names, or GitLab
-rejects the config with "job ... has stage ... that does not exist".
+The root `.gitlab-ci.yml` declares the stages `build`, `test` and `deploy`, and
+every template uses only those, plus GitLab's built-in `.pre`. A project that
+replaces the root file must keep these stage names, or GitLab rejects the
+config with "job ... has stage ... that does not exist".
 
 `image:dev` runs in `.pre`, so the `:dev` image that every later job pulls is
-already up to date when they start. `image:deploy` runs in `deploy`, so it runs
-only after `colcon:test` has passed.
+already up to date when they start. `doctor` and the `lint` jobs need nothing
+from that image. They declare `needs: []` and start at once, without waiting
+for the image build. `image:deploy` runs in `deploy`, so it runs only after
+`colcon:test` has passed.
+
+## Superseded pipelines
+
+The root `.gitlab-ci.yml` sets `workflow:auto_cancel:on_new_commit:
+interruptible`. A new push to a branch cancels the jobs of that branch's older
+pipelines that are marked `interruptible: true`, whether or not they have
+started. Every other job runs to completion. This relies on *Settings → CI/CD
+→ General pipelines → Auto-cancel redundant pipelines*, which is on by default.
+
+| Job | Interruptible | Why |
+|---|---|---|
+| `doctor`, `lint:*`, `colcon:*` | yes | The newer pipeline repeats them. |
+| `image:dev`, off the default branch | yes | Its `changes:` compares against the default branch, so the newer pipeline rebuilds whatever the cancelled job would have. |
+| `image:dev`, on the default branch | no | Its `changes:` compares against the previous push. A newer push that touches no image input would not rebuild, and `:dev` would stay stale. |
+| `image:deploy`, `package:*` | no | They publish, and run on tags or by hand, which a new commit does not supersede. |
+
+## Submodules
+
+Every job that builds from `src/` checks out git submodules recursively, so
+the images and `.deb`s contain the submodule revisions the repo pins, not
+whatever the ORX registry holds. The runner clones them with the job's
+`CI_JOB_TOKEN`, which works only if:
+
+- `.gitmodules` gives each URL relative to the project, e.g.
+  `url = ../my_msgs.git`, so that it resolves on the same GitLab instance.
+- Each submodule's project lets this one in, under *Settings → CI/CD → Job
+  token permissions*.
+
+## Badges
+
+Badges are a GitLab setting, under *Settings → General → Badges*. Add them to
+each project built on the template, not to the group: a group badge appears on
+every project in it, and the template-version badge would be a broken image on
+projects without the `doctor` job. The placeholders make the same entries fit
+every project:
+
+| Badge | Image URL | Link URL |
+|---|---|---|
+| Pipeline | `https://gitlab.uzh.ch/%{project_path}/badges/%{default_branch}/pipeline.svg?ignore_skipped=true` | `https://gitlab.uzh.ch/%{project_path}/-/pipelines?ref=%{default_branch}` |
+| Template version | `https://gitlab.uzh.ch/%{project_path}/-/jobs/artifacts/%{default_branch}/raw/template-version.svg?job=doctor` | `https://gitlab.uzh.ch/%{project_path}/-/blob/%{default_branch}/scripts/TEMPLATE_VERSION` |
+| Latest release | `https://gitlab.uzh.ch/%{project_path}/-/badges/release.svg` | `https://gitlab.uzh.ch/%{project_path}/-/releases` |
+
+The `doctor` job writes `template-version.svg` with `scripts/ci/badge.sh`.
+GitLab serves it from the default branch's latest *successful* pipeline, so
+the badge is missing until one has passed. GitLab has no per-job status badge,
+and an artifact-based one could never turn red for the same reason, so the
+pipeline badge is the only status badge.
 
 ## Variables
 
@@ -106,7 +159,7 @@ workspace root, so this local run matches CI:
 
 ```bash
 git ls-files -- scripts config '*_orx.sh' | grep '\.sh$' | xargs shellcheck --severity=warning
-git ls-files -- config .gitlab .gitlab-ci.yml | grep -E '\.ya?ml$' | xargs yamllint --strict
+git ls-files -- config scripts .gitlab .gitlab-ci.yml | grep -E '\.ya?ml$' | xargs yamllint --strict
 ```
 
 C++ and Python under `src/` are linted by `colcon test`, not here. A package

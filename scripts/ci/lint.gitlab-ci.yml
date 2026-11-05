@@ -3,7 +3,7 @@
 #
 # ROS *package* linting is deliberately not here: ament_lint runs as part of
 # `colcon test` for any package declaring ament_lint_auto in its package.xml,
-# which .gitlab/ci/colcon.gitlab-ci.yml already executes. See .gitlab/ci/README.md.
+# which colcon.gitlab-ci.yml already executes. See scripts/ci/README.md.
 #
 # Requires: a docker-executor runner ($ORX_DOCKER_TAG).
 #
@@ -16,10 +16,12 @@
 # `shellcheck`/`yamllint` run behaves exactly like CI.
 
 .orx:lint:
-  stage: lint
+  stage: test
+  needs: []
   image: ubuntu:24.04
   tags:
     - $ORX_DOCKER_TAG
+  interruptible: true
 
 lint:shell:
   extends: .orx:lint
@@ -43,7 +45,7 @@ lint:shell:
 lint:yaml:
   extends: .orx:lint
   variables:
-    ORX_YAMLLINT_PATHS: "config .gitlab .gitlab-ci.yml"
+    ORX_YAMLLINT_PATHS: "config scripts .gitlab .gitlab-ci.yml"
   before_script:
     - apt-get update -qq
     - apt-get install -y -qq --no-install-recommends git yamllint

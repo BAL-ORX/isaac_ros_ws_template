@@ -22,7 +22,7 @@ set -euo pipefail
 # first unrecognised argument, so everything after it reaches `isaac-ros
 # activate` untouched. --build-only stops after the image is resolved, which is
 # what lets CI (and a pre-warm run) produce the image without a container — see
-# .gitlab/ci/image-dev.gitlab-ci.yml.
+# scripts/ci/image-dev.gitlab-ci.yml.
 REBUILD=false
 START=true
 while [[ $# -gt 0 ]]; do
@@ -76,15 +76,16 @@ export HOME
 #
 # Resolution order:
 #   1. --rebuild flag       → build via `isaac-ros activate --build-local`;
-#                              tag result as CACHED_LOCAL and DEV_IMAGE.
+#                              label the result (isaac_infra::label_image)
+#                              and tag it as CACHED_LOCAL and DEV_IMAGE.
 #                              Run GC to remove stale dependency-layer hashes.
 #   2. CACHED_LOCAL exists  → nothing to do, use it.
 #   3. Pull from registry   → pull DEV_IMAGE, tag as CACHED_LOCAL.
 #   4. Pull failed          → fall back to a local build (same as --rebuild).
 #
 # A failed build aborts the script here, under `set -e`, before any of the
-# `docker tag "${CACHED}" ...` lines below can run. That matters because
-# `isaac-ros activate` exits 0 even when the build failed, leaving $CACHED
+# `isaac_infra::label_image "${CACHED}" ...` lines below can run. That matters
+# because `isaac-ros activate` exits 0 even when the build failed, leaving $CACHED
 # pointing at some other project's image; isaac_infra::activate_build recovers
 # the real status and reports it — see the comment block above it in
 # lib/common.sh.
@@ -97,8 +98,7 @@ export HOME
 if [[ "${REBUILD}" == true ]]; then
     echo "[run_dev] --rebuild: building image locally (build pass, no container)..."
     isaac_infra::activate_build --build-local "$@"
-    docker tag "${CACHED}" "${CACHED_LOCAL}"
-    docker tag "${CACHED}" "${DEV_IMAGE}"
+    isaac_infra::label_image "${CACHED}" -t "${CACHED_LOCAL}" -t "${DEV_IMAGE}"
     _new_id=$(docker inspect --format '{{.Id}}' "${CACHED}")
     while IFS=' ' read -r _tag _id; do
         if [[ "${_id}" == "${_new_id}" ]]; then
@@ -116,8 +116,7 @@ elif ! docker image inspect "${CACHED_LOCAL}" &>/dev/null; then
     else
         echo "[run_dev] Pull failed — building locally (build pass, no container)..."
         isaac_infra::activate_build --build-local "$@"
-        docker tag "${CACHED}" "${CACHED_LOCAL}"
-        docker tag "${CACHED}" "${DEV_IMAGE}"
+        isaac_infra::label_image "${CACHED}" -t "${CACHED_LOCAL}" -t "${DEV_IMAGE}"
     fi
 fi
 

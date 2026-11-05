@@ -20,7 +20,7 @@ documentation in `doc/` or in the root `README.md`.
 Shorter notes sit next to the files they describe:
 [`config/README.md`](../../config/README.md) covers the files you edit,
 [`scripts/NOEDIT.md`](../../scripts/NOEDIT.md) the ones you don't,
-[`.gitlab/ci/README.md`](../../.gitlab/ci/README.md) covers the CI pipelines,
+[`scripts/ci/README.md`](../../scripts/ci/README.md) covers the CI pipelines,
 and the `README.md` in each `entrypoint_additions/` covers container startup
 scripts.
 
@@ -224,7 +224,7 @@ has a baked-in default that `docker run` can override:
 
 ## Continuous integration
 
-`.gitlab/ci/` holds GitLab pipeline templates, and the root `.gitlab-ci.yml`
+`scripts/ci/` holds GitLab pipeline templates, and the root `.gitlab-ci.yml`
 chooses which of them run. Only `doctor` is switched on by default.
 
 | Pipeline | What it does |
@@ -247,13 +247,14 @@ To switch a pipeline on:
 
    ```yaml
    include:
-     - local: .gitlab/ci/doctor.gitlab-ci.yml
-     - local: .gitlab/ci/lint.gitlab-ci.yml      # switched on
-     # - local: .gitlab/ci/colcon.gitlab-ci.yml
+     - local: scripts/ci/doctor.gitlab-ci.yml
+     - local: scripts/ci/lint.gitlab-ci.yml      # switched on
+     # - local: scripts/ci/colcon.gitlab-ci.yml
    ```
 
-[`.gitlab/ci/README.md`](../../.gitlab/ci/README.md) lists every variable and
-runner requirement.
+[`scripts/ci/README.md`](../../scripts/ci/README.md) lists every variable and
+runner requirement. Your own jobs go in `.gitlab-ci.yml`, or in files of your
+own, e.g. under `.gitlab/ci/`, that it includes.
 
 ## Troubleshooting
 
@@ -263,7 +264,9 @@ runner requirement.
 | The build log shows `nvcr.io ... not found`, `NAME_INVALID`, or a buildx warning about `/etc/isaac-ros-cli` | Ignore it. This is harmless noise from the CLI, and the build continues. |
 | `failed to increase socket receive buffer size` | Raise the host limit: `sudo sysctl -w net.core.rmem_max=10485760 net.core.rmem_default=10485760`. To make it permanent, add both settings to `/etc/sysctl.d/99-cyclonedds.conf`. |
 | Nodes on another machine are invisible | Check the interface in `config/cyclone_profile.xml` and `ROS_DOMAIN_ID` on both sides. `./scripts/doctor.sh --env` checks the interface. |
+| `WARNING: the workspace is on template X, but this image was built from Y` | Rebuild the image with `./run_dev_orx.sh --rebuild` on the host. This happens after merging a template update. |
 | Unsure which project a container shell belongs to | Look at the login banner or prompt, or run `echo $PROJECT_NAME $TEMPLATE_VERSION`. |
+| Unsure what an image was built from | On the host, run `docker inspect -f '{{json .Config.Labels}}' <image>`. It shows the project, the commit, the template version and the build time. |
 | Anything else | `./scripts/doctor.sh` checks the whole setup and names what is wrong. |
 
 ## Keeping up with the template
@@ -282,10 +285,10 @@ The ref is doubled because the remote is called `template` and its release
 branch is `template/main`. A project that was copied rather than forked needs
 `--allow-unrelated-histories` on its first merge.
 
-`scripts/`, `.gitlab/ci/` and `doc/template/` merge cleanly because projects
-never edit them. Expect conflicts only in `config/`, `.gitlab-ci.yml` and the
-root `README.md`. Keep your project's version unless the merge deliberately
-changes a config convention.
+`scripts/` and `doc/template/` merge cleanly because projects never edit them.
+Expect conflicts only in `config/`, `.gitlab-ci.yml` and the root `README.md`.
+Keep your project's version unless the merge deliberately changes a config
+convention.
 
 To see whether a project has fallen behind, or has drifted from the template,
 without merging:

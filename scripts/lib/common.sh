@@ -10,6 +10,43 @@ isaac_infra::set_image_vars() {
     CACHED_LOCAL="cached_isaac_run_dev_image_local_${PROJECT_NAME}:latest"
 }
 
+# OCI annotations describing what an image was built from, as `docker build`
+# arguments, one per line. Template version has no OCI key, so it gets a
+# reverse-DNS one. https://github.com/opencontainers/image-spec/blob/main/annotations.md
+# ref.name and version are always set, to replace the base image's Ubuntu ones.
+# version is `git describe` against the project's own semver tags (not
+# template/*): the tag itself on a tagged commit, e.g. 1.2.0-4-gabc1234 after
+# it, and empty if no such tag is reachable.
+isaac_infra::oci_label_args() {
+    local source revision version
+    source="${CI_PROJECT_URL:-$(git -C "${WORKSPACE}" remote get-url origin 2>/dev/null \
+        | sed -E 's#^git@([^:]+):#https://\1/#; s#\.git$##')}"
+    revision="$(git -C "${WORKSPACE}" rev-parse HEAD 2>/dev/null || true)"
+    version="$(git -C "${WORKSPACE}" describe --tags \
+        --match '[0-9]*.[0-9]*.[0-9]*' --match 'v[0-9]*.[0-9]*.[0-9]*' 2>/dev/null || true)"
+    printf -- '--label\n%s\n' \
+        "org.opencontainers.image.title=${PROJECT_NAME}" \
+        "org.opencontainers.image.ref.name=${PROJECT_NAME}" \
+        "org.opencontainers.image.version=${version}" \
+        "org.opencontainers.image.created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        "org.opencontainers.image.vendor=OR-X" \
+        "ch.uzh.bal-orx.template.version=$(cat "${WORKSPACE}/scripts/TEMPLATE_VERSION")"
+    [[ -z "${source}" ]] || printf -- '--label\n%s\n' "org.opencontainers.image.source=${source}"
+    [[ -z "${revision}" ]] || printf -- '--label\n%s\n' "org.opencontainers.image.revision=${revision}"
+}
+
+# Tag a copy of a local image carrying the labels above. The isaac-ros CLI
+# passes no custom build args, so the labels cannot come from Dockerfile.orx;
+# this FROM-only build changes the image config and adds no layer.
+# Args: $1 = local source image; the rest are passed to `docker build` (-t ...).
+isaac_infra::label_image() {
+    local image="$1"; shift
+    local -a labels
+    mapfile -t labels < <(isaac_infra::oci_label_args)
+    printf 'FROM %s\n' "${image}" \
+        | docker build --quiet --provenance=false "${labels[@]}" "$@" - >/dev/null
+}
+
 # Push a local image as <image>-<arch>, then point <image> at a manifest list
 # of every <image>-<arch> in the registry. Each platform thereby adds itself to
 # the shared tag instead of replacing the other's, and `docker pull <image>`

@@ -8,7 +8,8 @@
 # Requires: a SHELL-executor runner ($ORX_SHELL_TAG, $ORX_ARCH_TAG) that has
 # docker and isaac-ros-cli >= 2.4.0 installed. The dev image is produced by the
 # Isaac ROS CLI, which is a host-installed tool, not something a docker-executor
-# job can reasonably provide.
+# job can reasonably provide. Also job-token access to any git submodules (see
+# scripts/ci/README.md).
 #
 # The build is expensive, so it runs only when an input of the image changes,
 # or on a scheduled pipeline (or "Run pipeline" in the UI), which picks up
@@ -20,7 +21,7 @@
 # instead, so its tests run in the image it defines without replacing the one
 # everyone else uses. A dotenv report hands the pushed name to later jobs as
 # $ORX_DEV_IMAGE. Branch tags share all but their top layers with :dev; a
-# registry cleanup policy expires them (see .gitlab/ci/README.md).
+# registry cleanup policy expires them (see scripts/ci/README.md).
 #
 # The image is architecture-specific (amd64 workstation / arm64 Jetson), so
 # $ORX_ARCH_TAG decides which platform a pipeline produces. Each platform pushes
@@ -28,8 +29,9 @@
 # architectures share :dev, and every pull of it gets the puller's platform.
 
 # Everything the image build reads. src/**/package.xml feeds `rosdep install`.
+# src/* matches a submodule bump, which changes only the submodule's own path.
 .orx:image-dev:inputs: &orx-image-dev-inputs
-  - .gitlab/ci/image-dev.gitlab-ci.yml
+  - scripts/ci/image-dev.gitlab-ci.yml
   - config/docker/**/*
   - config/entrypoint_additions/**/*
   - config/project.env
@@ -38,6 +40,7 @@
   - scripts/lib/**/*
   - scripts/run_dev.sh
   - scripts/TEMPLATE_VERSION
+  - src/*
   - src/**/package.xml
 
 image:dev:
@@ -51,6 +54,9 @@ image:dev:
     - $ORX_ARCH_TAG
   variables:
     ORX_IMAGE_TAG: dev-$CI_COMMIT_REF_SLUG
+    # Without its submodules, `rosdep install` takes a submodule package for an
+    # external dependency and installs whatever version the ORX registry holds.
+    GIT_SUBMODULE_STRATEGY: recursive
   before_script:
     - echo "$CI_REGISTRY_PASSWORD"
       | docker login --username "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
@@ -82,3 +88,6 @@ image:dev:
       changes:
         paths: *orx-image-dev-inputs
         compare_to: refs/heads/$CI_DEFAULT_BRANCH
+      # A newer push compares against the default branch too, so it rebuilds
+      # whatever a cancelled run would have; the default-branch rules don't.
+      interruptible: true

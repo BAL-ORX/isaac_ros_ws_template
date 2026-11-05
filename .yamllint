@@ -1,5 +1,5 @@
 # yamllint configuration — used by the lint:yaml job in
-# .gitlab/ci/lint.gitlab-ci.yml, and by `yamllint .` locally.
+# scripts/ci/lint.gitlab-ci.yml, and by `yamllint .` locally.
 
 extends: default
 

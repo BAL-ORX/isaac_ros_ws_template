@@ -1,10 +1,19 @@
 # ── CI/CD entry point ────────────────────────────────────────────────────────
-# This is the one CI file a project edits. The pipelines themselves live in
-# .gitlab/ci/ as opt-in templates and are part of the template's fixed
-# mechanism — see .gitlab/ci/README.md for what each one needs.
+# The project's own CI file. The template's pipelines live in scripts/ci/ as
+# opt-in templates and are part of its fixed mechanism — see
+# scripts/ci/README.md for what each one needs.
 #
 # Enable a pipeline by uncommenting its `include` below; disable it by
-# commenting the line back out.
+# commenting the line back out. The project's own jobs go here, or in files of
+# its own (e.g. .gitlab/ci/) added to the `include` list.
+
+workflow:
+  # ── Job cancellation ───────────────────────────────────────────────────────
+  # Cancel long-running jobs if they become obsolete.
+  auto_cancel:
+    # Cancel only jobs marked interruptible: true, whether or not they have
+    # started, so a pending image:dev on the default branch survives.
+    on_new_commit: interruptible
 
 variables:
   # ── Runner selection ───────────────────────────────────────────────────────
@@ -22,7 +31,6 @@ variables:
   ORX_DEV_IMAGE: "cr.gitlab.uzh.ch/bal-orx/project:dev"
 
 stages:
-  - lint
   - build
   - test
   - deploy
@@ -30,19 +38,19 @@ stages:
 include:
   # Template consistency suite. Deliberately not opt-in — it is what keeps a
   # fork's scripts/ <-> config/ contract intact. Needs only bash and git.
-  - local: .gitlab/ci/doctor.gitlab-ci.yml
+  - local: scripts/ci/doctor.gitlab-ci.yml
 
   # shellcheck + yamllint over the workspace's shell scripts and YAML.
-  # - local: .gitlab/ci/lint.gitlab-ci.yml
-
-  # colcon build + colcon test (which is also where ament_lint runs).
-  # - local: .gitlab/ci/colcon.gitlab-ci.yml
+  # - local: scripts/ci/lint.gitlab-ci.yml
 
   # Build and push the dev image when its inputs change, or on a schedule.
-  # - local: .gitlab/ci/image-dev.gitlab-ci.yml
+  # - local: scripts/ci/image-dev.gitlab-ci.yml
+
+  # colcon build + colcon test (depends on the dev image).
+  # - local: scripts/ci/colcon.gitlab-ci.yml
 
   # Build and push the standalone deploy image, once the tests have passed.
-  # - local: .gitlab/ci/image-deploy.gitlab-ci.yml
+  # - local: scripts/ci/image-deploy.gitlab-ci.yml
 
   # Build .deb packages on a tag and publish them to the ORX rosdep registry.
-  # - local: .gitlab/ci/package.gitlab-ci.yml
+  # - local: scripts/ci/package.gitlab-ci.yml
