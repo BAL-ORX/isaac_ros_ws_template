@@ -1,14 +1,12 @@
 # syntax=docker/dockerfile:1
-# Project dependency layer — installs ROS 2/system packages and rosdep deps
-# specific to this project's packages under src/.
+# Project layer: apt packages that no src/*/package.xml declares. rosdep
+# dependencies and rmw_cyclonedds_cpp are already installed one layer down, in
+# scripts/docker/Dockerfile.orx.
 #
-# Generic packages needed by every project (rmw_cyclonedds_cpp, etc.) live one
-# layer down in scripts/docker/Dockerfile.orx instead — do not duplicate them
-# here.
-#
-# Discovered via scripts/.isaac_ros_common-config (search dir ../config/docker)
-# and layered on top of scripts/docker/Dockerfile.orx by
-# `isaac-ros activate --build-local`.
+# Built last, on top of orx and any vendor layers (Dockerfile.<key>). Its build
+# context is config/docker/: put helper files next to this file and COPY them
+# by their path relative to it. Slow installs such as a camera SDK belong in a
+# vendor layer, so that editing this file does not redo them.
 #
 # To rebuild after changing this file:
 #   ./run_dev_orx.sh --rebuild
@@ -20,4 +18,3 @@ FROM ${BASE_IMAGE}
 # RUN apt-get update && apt-get install -y --no-install-recommends \
 #     ros-jazzy-my-dep \
 #     && rm -rf /var/lib/apt/lists/*
-

@@ -5,11 +5,16 @@
 # needs a network call or a rosdep pass of its own.
 #
 # Requires:
-#   - a docker-executor runner ($ORX_DOCKER_TAG, $ORX_ARCH_TAG)
-#   - $ORX_DEV_IMAGE present in the registry (see image-dev.gitlab-ci.yml), and the
-#     runner authorised to pull it. On a branch that changes the image,
-#     image-dev.gitlab-ci.yml points $ORX_DEV_IMAGE at that branch's build.
+#   - docker-executor runners ($ORX_DOCKER_TAG, plus amd64 / arm64)
+#   - $ORX_DEV_IMAGE present in the registry for each architecture (see
+#     image-dev.gitlab-ci.yml), and the runners authorised to pull it. On a
+#     branch that changes the image, image-dev.gitlab-ci.yml points
+#     $ORX_DEV_IMAGE at that branch's build.
 #   - job-token access to any git submodules (see scripts/ci/README.md)
+#
+# amd64 always runs. With ORX_ARM64, arm64 follows once colcon:test:amd64 has
+# passed, so the slower arm64 runners never start a build amd64 already fails.
+# badge:arm64 publishes the outcome as a badge (see scripts/ci/README.md).
 #
 # `colcon test` is also where ROS package linting happens: a package that
 # declares ament_lint_auto + ament_lint_common as <test_depend>s runs
@@ -22,12 +27,11 @@
     GIT_SUBMODULE_STRATEGY: recursive
   tags:
     - $ORX_DOCKER_TAG
-    - $ORX_ARCH_TAG
+    - $ORX_ARCH
   interruptible: true
 
-colcon:build:
+.orx:colcon:build:
   extends: .orx:colcon
-  stage: build
   script:
     - bash scripts/build_package.sh
   artifacts:
@@ -39,15 +43,8 @@ colcon:build:
       - install/
     expire_in: 1 day
 
-colcon:test:
+.orx:colcon:test:
   extends: .orx:colcon
-  stage: test
-  needs:
-    - colcon:build
-    # Carries image:dev's $ORX_DEV_IMAGE; a dotenv report only reaches the jobs
-    # that need it, and colcon:build's need would otherwise exclude it.
-    - job: image:dev
-      optional: true
   variables:
     # The image's CYCLONEDDS_URI names the dev container's bind mount, which a CI
     # checkout doesn't have; the tests need a node, not the project's DDS profile.
@@ -60,11 +57,98 @@ colcon:test:
     - colcon test --base-paths src/ --parallel-workers "$(nproc)"
     # Fails the job if any test failed, after printing the failing assertions.
     - colcon test-result --verbose
+    # Reached only when everything above passed; badge:arm64 looks for it.
+    - touch colcon-test.passed
   artifacts:
     when: always
     expire_in: 1 week
+    paths:
+      - colcon-test.passed
     reports:
       junit:
         # One pattern for both ament_cmake and ament_python results, so a
         # workspace with only one kind gets no "no matching files" warning.
         - build/*/{test_results/*/*.xml,pytest.xml}
+
+colcon:build:amd64:
+  extends: .orx:colcon:build
+  stage: build
+  variables:
+    ORX_ARCH: amd64
+
+colcon:test:amd64:
+  extends: .orx:colcon:test
+  stage: test
+  needs:
+    - colcon:build:amd64
+    # Carries image:dev:amd64's $ORX_DEV_IMAGE; a dotenv report only reaches
+    # the jobs that need it, and colcon:build:amd64's need would otherwise
+    # exclude it.
+    - job: image:dev:amd64
+      optional: true
+  variables:
+    ORX_ARCH: amd64
+
+# `needs:` may only point at earlier or same-stage jobs, so the arm64 chain
+# shares colcon:test:amd64's stage and is ordered by `needs:` alone.
+.orx:colcon:arm64:
+  variables:
+    ORX_ARCH: arm64
+  stage: test
+  rules:
+    - if: $ORX_ARM64 != "true"
+      when: never
+    # On the default branch arm64 may fail without failing the pipeline, so
+    # badge:arm64's artifact is still served and can report it.
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      allow_failure: true
+    # Never in merge request pipelines, which would duplicate the branch
+    # pipeline (a job without rules is kept out of them too).
+    - if: $CI_PIPELINE_SOURCE != "merge_request_event"
+
+colcon:build:arm64:
+  extends: [.orx:colcon:build, .orx:colcon:arm64]
+  needs:
+    - job: colcon:test:amd64
+      artifacts: false
+    - job: image:dev:arm64
+      optional: true
+
+colcon:test:arm64:
+  extends: [.orx:colcon:test, .orx:colcon:arm64]
+  needs:
+    - colcon:build:arm64
+    - job: image:dev:arm64
+      optional: true
+
+# Writes arm64.svg, served as the arm64 badge from the default branch's latest
+# successful pipeline. arm64 passed only if its tests passed and, when the image
+# was rebuilt, that build did too: jobs that need an allowed-to-fail job still
+# run, so a test pass alone could be against the previous image.
+badge:arm64:
+  stage: .post
+  image: ubuntu:24.04
+  tags:
+    - $ORX_DOCKER_TAG
+    - amd64
+  needs:
+    - job: image:dev:arm64
+      optional: true
+    - job: colcon:test:arm64
+      optional: true
+  script:
+    - |
+      if [ "$ORX_ARM64" != true ]; then
+        ./scripts/ci/badge.sh arm64 disabled "#9f9f9f"
+      elif [ -f colcon-test.passed ] && [ "$(cat image-dev.status 2>/dev/null)" != failed ]; then
+        ./scripts/ci/badge.sh arm64 passed "#4c1"
+      else
+        ./scripts/ci/badge.sh arm64 failed "#e05d44"
+      fi > arm64.svg
+  artifacts:
+    paths:
+      - arm64.svg
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: always
+  interruptible: true

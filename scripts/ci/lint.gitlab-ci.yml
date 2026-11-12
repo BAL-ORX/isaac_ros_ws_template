@@ -5,7 +5,7 @@
 # `colcon test` for any package declaring ament_lint_auto in its package.xml,
 # which colcon.gitlab-ci.yml already executes. See scripts/ci/README.md.
 #
-# Requires: a docker-executor runner ($ORX_DOCKER_TAG).
+# Requires: an amd64 docker-executor runner ($ORX_DOCKER_TAG).
 #
 # Both jobs take their file list from `git ls-files`, so generated and ignored
 # files — scripts/.build_image_layers.yaml and friends — are never linted. To
@@ -21,6 +21,8 @@
   image: ubuntu:24.04
   tags:
     - $ORX_DOCKER_TAG
+    # Keeps it off the slower arm64 runners, which the arm64 jobs need.
+    - amd64
   interruptible: true
 
 lint:shell:

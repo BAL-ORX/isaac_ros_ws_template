@@ -140,8 +140,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 ```
 
-Don't `COPY` repository files or run `rosdep install` in this file.
-`./scripts/doctor.sh` flags both.
+Don't run `rosdep install` in this file; `./scripts/doctor.sh` flags it. Its
+build context is `config/docker/`, so to run an install script, put the script
+next to the Dockerfile and `COPY` it from there.
 
 ### Extra image layers
 
@@ -155,13 +156,17 @@ The image is built in layers, each on top of the previous one:
 | `project` | `config/docker/Dockerfile.project` | your extra apt packages |
 
 To add a vendor layer, create `config/docker/Dockerfile.<key>` and rebuild.
-Vendor layers build in alphabetical order between `orx` and `project`. Their
-build context is `config/docker/`, so put any helper files next to the
-Dockerfile.
+Vendor layers build in alphabetical order between `orx` and `project`. Like
+`project`, their build context is `config/docker/`, so put any helper files
+next to the Dockerfile.
+
+A layer is rebuilt whenever one below it changes. Put slow installs, such as a
+camera SDK, in a vendor layer: editing `Dockerfile.project` then leaves them
+cached.
 
 The scripts never pick up Dockerfiles inside `src/` on their own, because
 submodules often ship unrelated ones. To use one from a package, symlink it in,
-along with any files it `COPY`s:
+and copy (not symlink) any files it `COPY`s next to it:
 
 ```bash
 ln -s ../../src/<pkg>/docker/Dockerfile.<key> config/docker/Dockerfile.<key>
@@ -238,9 +243,9 @@ chooses which of them run. Only `doctor` is switched on by default.
 
 To switch a pipeline on:
 
-1. In `.gitlab-ci.yml`, set `ORX_DOCKER_TAG`, `ORX_SHELL_TAG` and
-   `ORX_ARCH_TAG` to tags that your GitLab runners advertise. A job tagged for
-   a runner that doesn't exist stays queued instead of failing.
+1. In `.gitlab-ci.yml`, set `ORX_DOCKER_TAG` and `ORX_SHELL_TAG` to tags that
+   your GitLab runners advertise. A job tagged for a runner that doesn't exist
+   stays queued instead of failing.
 2. Set `ORX_DEV_IMAGE` to `<REGISTRY>/<PROJECT_NAME>:dev`, matching
    `config/project.env`. `./scripts/doctor.sh` fails if the two disagree.
 3. Uncomment the pipeline's `include` line:
@@ -252,9 +257,14 @@ To switch a pipeline on:
      # - local: scripts/ci/colcon.gitlab-ci.yml
    ```
 
-[`scripts/ci/README.md`](../../scripts/ci/README.md) lists every variable and
-runner requirement. Your own jobs go in `.gitlab-ci.yml`, or in files of your
-own, e.g. under `.gitlab/ci/`, that it includes.
+Everything builds and tests on amd64. To also cover arm64 (Jetson), set
+`ORX_ARM64: "true"` in `.gitlab-ci.yml` once all of your dependencies exist for
+arm64. arm64 then runs after amd64 has passed, and a badge shows whether it
+still passes on the default branch.
+
+[`scripts/ci/README.md`](../../scripts/ci/README.md) lists every variable,
+runner requirement and badge. Your own jobs go in `.gitlab-ci.yml`, or in
+files of your own, e.g. under `.gitlab/ci/`, that it includes.
 
 ## Troubleshooting
 

@@ -5,17 +5,19 @@
 # package.gitlab-ci.yml and image-deploy.gitlab-ci.yml run in or build on, and
 # what a developer's ./run_dev_orx.sh pulls.
 #
-# Requires: a SHELL-executor runner ($ORX_SHELL_TAG, $ORX_ARCH_TAG) that has
-# docker and isaac-ros-cli >= 2.4.0 installed. The dev image is produced by the
-# Isaac ROS CLI, which is a host-installed tool, not something a docker-executor
-# job can reasonably provide. Also job-token access to any git submodules (see
-# scripts/ci/README.md).
+# Requires: SHELL-executor runners ($ORX_SHELL_TAG, plus amd64 / arm64) that
+# have docker and isaac-ros-cli >= 2.4.0 installed. The dev image is produced by
+# the Isaac ROS CLI, which is a host-installed tool, not something a
+# docker-executor job can reasonably provide. Also job-token access to any git
+# submodules (see scripts/ci/README.md).
 #
 # The build is expensive, so it runs only when an input of the image changes,
 # or on a scheduled pipeline (or "Run pipeline" in the UI), which picks up
-# updates to the base image and the ORX apt repo that no commit records. It
-# runs in GitLab's built-in .pre stage, so a new image is pushed before any
-# test pulls $ORX_DEV_IMAGE, and a broken one stops the pipeline there.
+# updates to the base image and the ORX apt repo that no commit records.
+# image:dev:amd64 runs in GitLab's built-in .pre stage, so a new image is pushed
+# before any test pulls $ORX_DEV_IMAGE, and a broken one stops the pipeline
+# there. image:dev:arm64 (with ORX_ARM64) waits for colcon:test:amd64, so the
+# slower arm64 runner only builds images that already pass on amd64.
 #
 # The default branch pushes :dev. Any other branch pushes :dev-<branch slug>
 # instead, so its tests run in the image it defines without replacing the one
@@ -23,14 +25,16 @@
 # $ORX_DEV_IMAGE. Branch tags share all but their top layers with :dev; a
 # registry cleanup policy expires them (see scripts/ci/README.md).
 #
-# The image is architecture-specific (amd64 workstation / arm64 Jetson), so
-# $ORX_ARCH_TAG decides which platform a pipeline produces. Each platform pushes
-# its own <tag>-<arch> and adds it to the multi-arch <tag>, so the runs of both
-# architectures share :dev, and every pull of it gets the puller's platform.
+# Each architecture pushes its own <tag>-<arch> and adds it to the multi-arch
+# <tag>, so both share one name, and every pull of it gets the puller's
+# platform.
 
 # Everything the image build reads. src/**/package.xml feeds `rosdep install`.
 # src/* matches a submodule bump, which changes only the submodule's own path.
+# .gitlab-ci.yml decides which architectures exist, so switching ORX_ARM64 on
+# builds the arm64 image its tests need.
 .orx:image-dev:inputs: &orx-image-dev-inputs
+  - .gitlab-ci.yml
   - scripts/ci/image-dev.gitlab-ci.yml
   - config/docker/**/*
   - config/entrypoint_additions/**/*
@@ -43,15 +47,14 @@
   - src/*
   - src/**/package.xml
 
-image:dev:
-  stage: .pre
+.orx:image-dev:
   # run_dev_orx.sh tags every build as :dev on the runner's host, so two image
   # jobs sharing a daemon could push each other's image. Being project-wide, the
   # group also keeps two platforms from updating a multi-arch tag at once.
   resource_group: orx-image
   tags:
     - $ORX_SHELL_TAG
-    - $ORX_ARCH_TAG
+    - $ORX_ARCH
   variables:
     ORX_IMAGE_TAG: dev-$CI_COMMIT_REF_SLUG
     # Without its submodules, `rosdep install` takes a submodule package for an
@@ -70,24 +73,63 @@ image:dev:
   after_script:
     # Shared host: do not leave this job's credentials in the runner's docker config.
     - docker logout "$CI_REGISTRY"
+    # badge:arm64 reads this. Jobs that need an allowed-to-fail job still run,
+    # so a failed build is only visible to them through an artifact.
+    - echo "$CI_JOB_STATUS" > image-dev.status
   artifacts:
+    when: always
+    paths:
+      - image-dev.status
     reports:
       dotenv: image-dev.env
   rules:
-    - if: $CI_PIPELINE_SOURCE =~ /^(schedule|web)$/ && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - &orx-image-dev-rebuild
+      if: $CI_PIPELINE_SOURCE =~ /^(schedule|web)$/ && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       variables:
         ORX_IMAGE_TAG: dev
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - &orx-image-dev-default
+      if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       changes: *orx-image-dev-inputs
       variables:
         ORX_IMAGE_TAG: dev
     # Comparing against the default branch rebuilds on every push to a branch
     # whose image differs, not just the push that touched an input, so its
     # tests never fall back to :dev.
-    - if: $CI_COMMIT_BRANCH
+    - &orx-image-dev-branch
+      if: $CI_COMMIT_BRANCH
       changes:
         paths: *orx-image-dev-inputs
         compare_to: refs/heads/$CI_DEFAULT_BRANCH
       # A newer push compares against the default branch too, so it rebuilds
       # whatever a cancelled run would have; the default-branch rules don't.
       interruptible: true
+
+image:dev:amd64:
+  extends: .orx:image-dev
+  stage: .pre
+  variables:
+    ORX_ARCH: amd64
+
+image:dev:arm64:
+  extends: .orx:image-dev
+  # `needs:` may only point at earlier or same-stage jobs, so the arm64 chain
+  # shares colcon:test:amd64's stage and is ordered by `needs:` alone.
+  stage: test
+  needs:
+    - job: image:dev:amd64
+      artifacts: false
+    - job: colcon:test:amd64
+      optional: true
+      artifacts: false
+  variables:
+    ORX_ARCH: arm64
+  rules:
+    - if: $ORX_ARM64 != "true"
+      when: never
+    # On the default branch arm64 may fail without failing the pipeline, so
+    # badge:arm64's artifact is still served and can report it.
+    - <<: *orx-image-dev-rebuild
+      allow_failure: true
+    - <<: *orx-image-dev-default
+      allow_failure: true
+    - *orx-image-dev-branch

@@ -12,7 +12,7 @@ in context.
 | `cyclone_profile.xml` | CycloneDDS network settings. To use a different file on one host, set `CYCLONEDDS_PROFILE=/path/to/other.xml`. |
 | `config.yaml` | Defaults for the project's code: launch arguments, ROS parameters and non-ROS settings. Also baked into the deploy image. The comment at the top of the file describes its sections and their priority. |
 | `dockerargs` | Extra `docker run` flags for the dev container, one per line. `#` comments are allowed. Must not set `CYCLONEDDS_URI`. |
-| `docker/Dockerfile.project` | Required. apt or pip packages that no `package.xml` declares. The `rosdep` dependencies are already installed one layer down. |
+| `docker/Dockerfile.project` | Required. apt or pip packages that no `package.xml` declares. The `rosdep` dependencies are already installed one layer down. Its build context is `config/docker/`. |
 | `docker/Dockerfile.<key>` | Optional vendor layers. They are discovered automatically, built between `orx` and `project`, and use `config/docker/` as their build context. |
 | `entrypoint_additions/` | Scripts that run at container start, with prefixes `50`-`99`. See [their README](entrypoint_additions/README.md). |
 

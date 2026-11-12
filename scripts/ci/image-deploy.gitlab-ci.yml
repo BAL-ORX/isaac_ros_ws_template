@@ -4,17 +4,18 @@
 # registry.
 #
 # Requires:
-#   - a SHELL-executor runner ($ORX_SHELL_TAG, $ORX_ARCH_TAG) with docker; the
-#     Isaac ROS CLI is not needed
+#   - SHELL-executor runners ($ORX_SHELL_TAG, plus amd64 / arm64) with docker;
+#     the Isaac ROS CLI is not needed
 #   - $ORX_DEV_IMAGE present in the registry (see image-dev.gitlab-ci.yml)
 #   - job-token access to any git submodules (see scripts/ci/README.md)
 #
-# It runs in the deploy stage, so only once every earlier stage — colcon:test
-# in particular — has passed. It builds on the registry's :dev, i.e. the image
-# those tests ran in, rather than rebuilding :dev here. Like :dev, the deploy
-# tag is multi-arch: scripts/deploy.sh pushes <tag>-<arch> and adds it to <tag>.
+# It runs in the deploy stage, so only once every earlier stage — the colcon
+# tests of both architectures in particular — has passed. It builds on the
+# registry's :dev, i.e. the image those tests ran in, rather than rebuilding
+# :dev here. Like :dev, the deploy tag is multi-arch: scripts/deploy.sh pushes
+# <tag>-<arch> and adds it to <tag>. image:deploy:arm64 needs ORX_ARM64.
 
-image:deploy:
+.orx:image-deploy:
   stage: deploy
   # run_dev_orx.sh tags every build as :dev on the runner's host, so two image
   # jobs sharing a daemon could push each other's image. Being project-wide, the
@@ -22,7 +23,7 @@ image:deploy:
   resource_group: orx-image
   tags:
     - $ORX_SHELL_TAG
-    - $ORX_ARCH_TAG
+    - $ORX_ARCH
   variables:
     ORX_IMAGE_PUSH: "false"
     # Dockerfile.deploy copies and builds src/, submodules included.
@@ -55,3 +56,17 @@ image:deploy:
       allow_failure: true
       variables:
         ORX_IMAGE_PUSH: "true"
+
+image:deploy:amd64:
+  extends: .orx:image-deploy
+  variables:
+    ORX_ARCH: amd64
+
+image:deploy:arm64:
+  extends: .orx:image-deploy
+  variables:
+    ORX_ARCH: arm64
+  rules:
+    - if: $ORX_ARM64 != "true"
+      when: never
+    - !reference [.orx:image-deploy, rules]

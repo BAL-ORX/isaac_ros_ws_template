@@ -124,7 +124,7 @@ WORKSPACE/
     │   └── Dockerfile.deploy   — standalone deploy image, plain `docker build`
     ├── ci/                     — opt-in GitLab pipeline templates
     │   ├── README.md           — variables, runners, the opt-in contract, badges
-    │   ├── badge.sh            — writes doctor's template-version badge SVG
+    │   ├── badge.sh            — writes the template-version and arm64 badges
     │   ├── doctor.gitlab-ci.yml       — scripts/doctor.sh (on by default)
     │   ├── lint.gitlab-ci.yml         — shellcheck + yamllint
     │   ├── colcon.gitlab-ci.yml       — colcon build + colcon test (incl. ament_lint)
@@ -247,7 +247,8 @@ and splits it on `.`, silently ignoring any further entries. N layers must
 therefore be one dotted entry, e.g. `isaac_ros.orx.zed.project`.
 `resolve_dockerfiles()` then matches progressively shorter dotted suffixes
 against `Dockerfile.<suffix>` in the search dirs, so each key still resolves
-to its own Dockerfile.
+to its own Dockerfile. For each suffix, the first search dir that has the file
+wins.
 
 **Invariant:** every key in `additional_image_keys` appears, in the same
 relative order, in the single `image_key_order` entry, and vice versa. Both are
@@ -265,11 +266,18 @@ functions.
 
 | Layer kind | Discovered from | Sort order | `context_overrides` |
 |---|---|---|---|
-| `isaac_ros`, `orx` | always present | first, fixed | `..`, `../..` (both the workspace root) |
+| `isaac_ros` | always present | first, fixed | `..`, i.e. `/etc/isaac-ros-cli`, the context the CLI's own `Dockerfile.isaac_ros` expects |
+| `orx` | always present | second, fixed | `../..`, i.e. the workspace root |
 | vendor | `config/docker/Dockerfile.<key>`, any key except `project` | alphabetical, before `project` | none, so the context is `config/docker/` and helper files live next to the Dockerfile |
-| `project` | always present | last | `../..` (workspace root) |
+| `project` | always present | last | none, so the context is `config/docker/` |
 
 Example with one vendor layer: `isaac_ros.orx.zed.project`.
+
+Of these layers, only `orx` sees the workspace root. The project and vendor
+layers can `COPY` helper files from `config/docker/` but never reach `src/`,
+which keeps the source out of the dev image, where it is bind-mounted instead
+(C8). A layer is rebuilt whenever one below it changes, so slow installs such
+as a camera SDK belong in a vendor layer rather than in `Dockerfile.project`.
 
 A Dockerfile shipped inside a package under `src/`, e.g. a submodule's own
 Dockerfile, is brought in as an ordinary vendor layer through a symlink:
@@ -279,9 +287,15 @@ ln -s ../../src/<pkg>/docker/Dockerfile.<key> config/docker/Dockerfile.<key>
 ```
 
 It sorts and builds like any other vendor layer, with `config/docker/` as its
-context, so any files it `COPY`s must be symlinked or copied there too. Because
-`config/docker/` is one flat directory, the filesystem itself prevents two
-layers from claiming the same key.
+context, so any files it `COPY`s must be copied there too: BuildKit does not
+follow a symlink that leads out of the build context. Because `config/docker/`
+is one flat directory, the filesystem itself prevents two layers from claiming
+the same key.
+
+The search dirs are ordered `scripts/docker/`, `config/docker/`,
+`/etc/isaac-ros-cli/docker/` (C18). The CLI ships Dockerfiles of its own in the
+last one, e.g. `Dockerfile.zed` and `Dockerfile.realsense`; a project's vendor
+layer of the same key shadows them.
 
 There is deliberately no `src/*/docker/` discovery. Vendored ROS packages often
 ship unrelated `docker/` directories for their own workflows, and a glob cannot
@@ -471,10 +485,11 @@ failure too. Deliberate properties of the helper:
   is not a git repository. `scripts/run_dev.sh` runs under `set -euo pipefail`,
   where a loop ending in a false test would otherwise abort the caller.
 
-The mirror does not affect the Docker build context: layer contexts are
-anchored at `WORKSPACE` through `context_overrides`, and `Dockerfile.orx`'s
-`COPY --parents src/**/package.xml` globs from the context root. The launch
-pass needs no mirror because it already sets `ISAAC_ROS_WS=WORKSPACE`.
+The mirror does not affect the Docker build context: the `orx` and `project`
+contexts are anchored at `WORKSPACE` through `context_overrides`, and
+`Dockerfile.orx`'s `COPY --parents src/**/package.xml` globs from the context
+root. The launch pass needs no mirror because it already sets
+`ISAAC_ROS_WS=WORKSPACE`.
 
 ## Host `$HOME` isolation
 
@@ -576,6 +591,44 @@ probe in, and the failure is benign (no container starts, and `run_dev.py`
 prints its own error). `scripts/launch.sh` does not use `--exec`, and its next
 `docker exec` fails on the missing container.
 
+## The CLI reuses stale images — the pre-build untag
+
+Before building, `run_dev.py`'s `make_docker_image_available()` tries
+`docker pull` on the composed image name, then `docker image inspect`. If
+either succeeds, it tags that image as `CACHED` and builds nothing. The name
+has the form `nvcr.io/nvidia/isaac/ros:<keys>_<md5>-<platform>`, for example
+`…:isaac_ros-orx-project_<md5>-amd64`, and `<md5>` hashes only the text of the
+layer Dockerfiles (`ImageBuildPlan.md5hash()` in `build_image_layers.py`).
+Nothing else that `Dockerfile.orx` copies into the image is hashed: not
+`src/**/package.xml`, the entrypoint additions, `config/project.env` or
+`scripts/TEMPLATE_VERSION`.
+
+The pull always fails, since per-project images are never published to nvcr.io
+(see "Known CLI noise during image builds"). A local image under that name is
+therefore all the CLI checks, and it says nothing about those inputs:
+
+- **Same project.** After a `package.xml` dependency or an entrypoint addition
+  changes, a leftover image would make `--rebuild` return the old image.
+- **Another project.** `Dockerfile.orx` is identical in every fork, and many
+  forks leave `Dockerfile.project` as shipped, so two projects on one host can
+  compute the same name. The second would receive the first's image, its
+  `PROJECT_NAME` and rosdep dependencies included.
+
+**The untag.** `isaac_infra::activate_build` calls
+`isaac_infra::drop_composed_images` before the CLI call (C10f). It untags every
+local `<registry>:isaac_ros-orx…_<md5>-<platform>` image for the registries in
+`CACHE_FROM_REGISTRY_NAMES`, so the lookup misses and the CLI builds. Only names
+that contain the `orx` layer match, so NVIDIA's own images are never touched.
+The name is matched by shape rather than computed: computing it would mean
+reimplementing the CLI's hash or importing `isaac_ros_cli`, which C10a forbids.
+
+Untagging is safe, other projects' images included. Each project's image stays
+referenced by its own `CACHED_LOCAL` and `DEV_IMAGE` tags, which hold the
+labelled copy (see "Baked identity"). Docker's build cache is keyed by content
+and is not touched, so a build whose inputs did not change still completes from
+cache. If a tag cannot be removed, `drop_composed_images` warns that the CLI may
+reuse it.
+
 ## Multi-project cache
 
 `CACHED` is machine-global: any `isaac-ros activate --build-local` on the host
@@ -608,8 +661,8 @@ else:
 ```
 
 A CI job runs in the image without that bind mount, so the baked-in path
-dangles. `colcon:test` therefore sets `CYCLONEDDS_URI` to empty, and CycloneDDS
-falls back to its built-in defaults.
+dangles. `colcon:test:*` therefore sets `CYCLONEDDS_URI` to empty, and
+CycloneDDS falls back to its built-in defaults.
 
 ## Standalone deploy image
 
@@ -643,10 +696,13 @@ ships nothing under `.gitlab/ci/`, so a merge never touches them.
 |----------|----------|--------|--------------|
 | `doctor` | test, `needs: []` | docker | `scripts/doctor.sh`. **On by default.** |
 | `lint` | test, `needs: []` | docker | `shellcheck` over the bash, `yamllint` over the YAML. |
-| `colcon` | build, test | docker, in `$ORX_DEV_IMAGE` | `scripts/build_package.sh`, then `colcon test`. |
-| `image-dev` | .pre | **shell**, with docker and isaac-ros-cli | `./run_dev_orx.sh --rebuild --build-only`, then push `:dev`, or `:dev-<branch>` off the default branch. |
+| `colcon` | build, test, .post | docker, in `$ORX_DEV_IMAGE` | `scripts/build_package.sh`, then `colcon test`; `badge:arm64` on the default branch. |
+| `image-dev` | .pre (amd64), test (arm64) | **shell**, with docker and isaac-ros-cli | `./run_dev_orx.sh --rebuild --build-only`, then push `:dev`, or `:dev-<branch>` off the default branch. |
 | `image-deploy` | deploy | **shell**, with docker | `docker pull $ORX_DEV_IMAGE`, then `scripts/deploy.sh`. |
 | `package` | build, deploy | docker, in `$ORX_DEV_IMAGE` | `scripts/package_registry.sh build`/`publish` on a tag. |
+
+Every pipeline but `doctor` and `lint` defines its jobs per architecture, as
+`<job>:amd64` and `<job>:arm64` (see "Architectures").
 
 `doctor` is the one exception to opt-in. The other pipelines automate things a
 project may not do at all, but `doctor` verifies the contract that makes the
@@ -660,32 +716,60 @@ Three properties of GitLab shape these templates:
   it as `ORX_DEV_IMAGE`, and C24 keeps the two in agreement.
 - **`needs:` does not pin a job to the runner that produced its images.** Jobs
   therefore exchange images through the registry, never through a runner's
-  local tags, which may be stale or absent on another host. `image:dev` pushes
-  in `.pre`, before any job pulls `$ORX_DEV_IMAGE`, and `image:deploy` pulls it
-  again rather than trusting a local copy. A branch that changes the image
+  local tags, which may be stale or absent on another host. `image:dev:amd64`
+  pushes in `.pre`, before any job pulls `$ORX_DEV_IMAGE`, `image:dev:arm64`
+  pushes before any arm64 job pulls it, and `image:deploy:*` pulls it again
+  rather than trusting a local copy. A branch that changes the image
   pushes `:dev-<branch>` and hands that name to later jobs through a dotenv
   report, so its tests run in its own image without replacing `:dev`.
 - **A cancelled job is not retried.** `.gitlab-ci.yml` sets
   `workflow:auto_cancel:on_new_commit: interruptible`, so a new push cancels
-  only the older pipelines' `interruptible: true` jobs. `image:dev` is
+  only the older pipelines' `interruptible: true` jobs. `image:dev:*` is
   interruptible only off the default branch. There, its `changes:` compares
   against the default branch, so the next push rebuilds anything a cancelled
   run would have. On the default branch, `changes:` compares against the
   previous push, so a cancelled build would leave `:dev` stale until an input
   changes again.
 
-The dev image is expensive to build, so `image:dev` runs only when one of its
+The dev image is expensive to build, so `image:dev:*` runs only when one of its
 inputs changes, or on a scheduled pipeline, which picks up base-image and ORX
 apt-repo updates that no commit records. `doctor` and `lint` need nothing from
 it, so they declare `needs: []` and start without waiting for `.pre`. The
 deploy image is only worth building once the tests have passed, so
-`image:deploy` runs in the last stage.
+`image:deploy:*` runs in the last stage.
 
 Only the image pipelines need a provisioned host, because the `isaac-ros` CLI
-that builds the dev image is installed on the host. The images are
-architecture-specific, so `$ORX_ARCH_TAG` decides which platform a pipeline
-produces; covering both means running it on a runner of each architecture.
-`scripts/ci/README.md` holds the full variable and runner contract.
+that builds the dev image is installed on the host. `scripts/ci/README.md`
+holds the full variable and runner contract.
+
+### Architectures
+
+Images and `.deb`s are architecture-specific, and the arm64 runners (Jetsons)
+are far slower than the amd64 ones. Each job that builds, tests or packages
+therefore exists twice. The `:amd64` job always runs; the `:arm64` job runs
+only when `.gitlab-ci.yml` sets `ORX_ARM64: "true"`, because a project can
+depend on vendor binaries that exist for amd64 alone. Every job asks for a
+runner tagged with its architecture, and `doctor`, `lint` and `badge:arm64` stay
+on amd64.
+
+The arm64 chain starts only after amd64 has passed, so a slow runner never
+starts a build that amd64 already fails: `image:dev:arm64` and
+`colcon:build:arm64` need `colcon:test:amd64`, and `package:build:arm64` needs
+`package:build:amd64`. A job may need only jobs of its own or an earlier stage,
+so the arm64 chain shares the `test` stage and is ordered by `needs:` alone,
+which leaves the root file's stage list unchanged. `.gitlab-ci.yml` is an input
+of the dev image, so the commit that switches arm64 on builds the arm64 `:dev`
+that the arm64 tests pull.
+
+GitLab has no per-job status badge, and serves job artifacts only from a
+ref's latest successful pipeline. On the default branch the arm64 jobs are
+therefore `allow_failure`: a pipeline whose only failures are arm64 still
+succeeds, and `badge:arm64` writes a red badge into it. The amd64 badge is
+GitLab's pipeline badge, which on the default branch reports everything but
+arm64. Branch and tag pipelines keep arm64 strict, so a broken arm64 still
+blocks a merge or a release. Jobs that need an allowed-to-fail job still run,
+so `badge:arm64` reads `image:dev:arm64`'s outcome from an artifact rather than
+inferring it from the tests.
 
 ### Multi-arch tags
 
@@ -730,11 +814,13 @@ there on is forwarded to `isaac-ros activate`.
      to step 6, on failure go to step 5.
 5. Build with `isaac_infra::activate_build --build-local`
    (`isaac-ros activate --build-only --build-local` with
-   `ISAAC_ROS_WS=WORKSPACE/scripts`). On success, `isaac_infra::label_image`
-   tags a labelled copy of the result as both `CACHED_LOCAL` and `DEV_IMAGE`
-   (see "Baked identity"). With `--rebuild`, also untag every
-   `nvcr.io/nvidia/isaac/ros[:/]*` tag whose ID matches the unlabelled build,
-   since it only duplicates `CACHED_LOCAL`. On failure, abort (C10e).
+   `ISAAC_ROS_WS=WORKSPACE/scripts`), which first untags any composed image the
+   CLI would reuse instead of building (C10f). On success,
+   `isaac_infra::label_image` tags a labelled copy of the result as both
+   `CACHED_LOCAL` and `DEV_IMAGE` (see "Baked identity"). With `--rebuild`,
+   also untag every `nvcr.io/nvidia/isaac/ros[:/]*` tag whose ID matches the
+   unlabelled build, since it only duplicates `CACHED_LOCAL`. On failure, abort
+   (C10e).
 6. `isaac_infra::consistency_guard`: if `CACHED_LOCAL` and `DEV_IMAGE` differ
    by image ID (e.g. CI pushed a newer image), repoint `CACHED_LOCAL` to
    `DEV_IMAGE`. Instant, no network. With `--build-only`, exit 0 here.
@@ -821,10 +907,11 @@ the result `DEPLOY_IMAGE`. `push` publishes it with
 
 ## Operation: switch on a CI pipeline
 
-1. In `.gitlab-ci.yml`, set `ORX_DOCKER_TAG`, `ORX_SHELL_TAG` and
-   `ORX_ARCH_TAG` to tags from *Settings → CI/CD → Runners*. A job tagged for
-   a runner that does not exist stays **queued** rather than failing, which
-   looks like a hung pipeline.
+1. In `.gitlab-ci.yml`, set `ORX_DOCKER_TAG` and `ORX_SHELL_TAG` to tags from
+   *Settings → CI/CD → Runners*; the jobs also expect `amd64` and `arm64`. A
+   job tagged for a runner that does not exist stays **queued** rather than
+   failing, which looks like a hung pipeline. Set `ORX_ARM64: "true"` once the
+   project builds for arm64.
 2. Set `ORX_DEV_IMAGE` to `${REGISTRY}/${PROJECT_NAME}:dev`, matching
    `config/project.env`.
 3. Uncomment the pipeline's `include: local:` line.
@@ -882,8 +969,11 @@ Add only packages that no `src/*/package.xml` declares, mapped to `ros-jazzy-*`
 apt packages where available.
 
 - Do NOT install `ros-jazzy-rmw-cyclonedds-cpp`; `Dockerfile.orx` has it (C2).
-- Do NOT `COPY` repository files or run `rosdep install`; `Dockerfile.orx`
-  already resolves every `src/**/package.xml` (C3, C8).
+- Do NOT run `rosdep install`; `Dockerfile.orx` already resolves every
+  `src/**/package.xml` (C3).
+- The build context is `config/docker/` (C8). Put helper files, e.g. an
+  install script, next to the Dockerfile and `COPY` them by that relative
+  path. Move slow installs to a vendor layer (Step 6).
 
 ```dockerfile
 ARG BASE_IMAGE
@@ -943,9 +1033,9 @@ environment.
 | C3 | `rosdep install` MUST NOT be called outside `scripts/docker/Dockerfile.orx` and `scripts/docker/Dockerfile.deploy`. |
 | C4 | `colcon build` MUST NOT be called in any Dockerfile **except** `scripts/docker/Dockerfile.deploy`, which deliberately bakes a full build into the image. |
 | C5 | `additional_image_keys` (generated `scripts/.isaac-home/.config/isaac-ros-cli/config.yaml`) MUST equal, in order, the dot-sequence of the single `image_key_order` entry in `scripts/.build_image_layers.yaml`, minus the leading `isaac_ros` base key. Both MUST come from one call to `isaac_infra::discover_image_keys`, never be listed by hand. |
-| C6 | The `context_overrides` entries for `isaac_ros`, `orx` and `project` MUST resolve to the workspace root. Discovered vendor keys (`config/docker/Dockerfile.<key>`, including symlinks into `src/<pkg>/docker/`) MUST NOT get an override, so their context is `config/docker/`. |
+| C6 | The `context_overrides` entries for `isaac_ros` and `orx` MUST resolve to the workspace root. |
 | C7 | `.dockerignore` MUST exclude `build/`, `install/`, `log/` and `.git/`. |
-| C8 | `config/docker/Dockerfile.project` MUST NOT `COPY` repository files. `scripts/docker/Dockerfile.orx` (from `config/`, `scripts/` and `src/**/package.xml`) and `scripts/docker/Dockerfile.deploy` (from `src/` and `config/`) are the deliberate exceptions. |
+| C8 | `project` and the discovered vendor keys (`config/docker/Dockerfile.<key>`, including symlinks into `src/<pkg>/docker/`) MUST NOT get a `context_overrides` entry, so they build with `config/docker/` as context and can `COPY` only helper files placed there. Only `scripts/docker/Dockerfile.orx` (from `config/`, `scripts/` and `src/**/package.xml`) and `scripts/docker/Dockerfile.deploy` (from `src/` and `config/`) may `COPY` from the workspace root, which keeps `src/` out of the dev image. |
 | C9 | Nothing under `scripts/` is hand-edited per project, with one exception: `scripts/TEMPLATE_VERSION`, bumped only by the template repo's maintainer and never by a downstream project. See `scripts/NOEDIT.md` and "Keeping up with the template" in `doc/template/README.md`. |
 | C10 | The build pass MUST set `ISAAC_ROS_WS=WORKSPACE/scripts` (the only candidate `isaac_ros_common_config_utils.py` checks is `$ISAAC_ROS_WS/../scripts/.build_image_layers.yaml`), and the launch pass MUST set `ISAAC_ROS_WS=WORKSPACE` (the CLI derives the `/workspaces/isaac_ros-dev` bind-mount source from it). Both MUST go through `isaac_infra::activate_build`/`isaac_infra::activate_start` rather than calling `isaac-ros activate` inline, and `ISAAC_DIR` MUST NOT be relied on, since CLI 2.4.0+ ignores it. See "`ISAAC_ROS_WS` overloading". |
 | C10a | Build and launch MUST stay separate `isaac-ros activate` invocations, building with `--build-only`. Both MUST use only public `isaac-ros activate` flags: no importing `isaac_ros_cli` Python modules and no calling `/usr/lib/isaac-ros-cli/run_dev.py` directly, both private surfaces that change between CLI versions. |
@@ -953,13 +1043,14 @@ environment.
 | C10c | `scripts/run_dev.sh` and `scripts/launch.sh` MUST call `isaac_infra::require_cli_version` before any activate call: `--build-only`/`--start-only` need isaac-ros-cli >= 2.4.0, and an older CLI fails with an opaque click usage error. |
 | C10d | `isaac_infra::activate_build` MUST call `isaac_infra::mirror_workspace_for_lfs_check` before `isaac-ros activate` and `isaac_infra::unmirror_workspace_for_lfs_check` after it, preserving the CLI's exit status across the cleanup. The mirrored directories MUST be derived from `git lfs ls-files` run at the workspace **root**, never from a blanket `WORKSPACE/*/` glob, which would mirror `build/`/`install/`/`log/` as symlinks that no `.gitignore` rule ending in `/` can match. Every mirrored directory MUST have a matching `scripts/<dir>` line in `.gitignore`, for interrupted builds. See "git-LFS false positive in the build pass". |
 | C10e | `isaac_infra::activate_build` MUST NOT treat `isaac-ros activate`'s exit status as the build's result, because the CLI always exits 0 (see "Build failures are invisible to the caller"). It MUST remove the global `CACHED` tag before the CLI call, check that the tag exists afterwards, and return non-zero if it does not, so that callers under `set -e` abort. A failed build MUST NOT reach any `docker tag "${CACHED}" ...` in `scripts/run_dev.sh`, which would stamp another project's image as this project's `CACHED_LOCAL`/`DEV_IMAGE`. |
+| C10f | `isaac_infra::activate_build` MUST call `isaac_infra::drop_composed_images` before `isaac-ros activate`. The CLI skips the build whenever an image under the composed name exists locally, and that name hashes only the layer Dockerfiles, so a leftover image can lack new `package.xml` dependencies or belong to another project. See "The CLI reuses stale images". |
 | C11 | `config/dockerargs` MUST be read by `scripts/run_dev.sh`/`scripts/launch.sh` (via `isaac_infra::build_docker_args_file`) and injected through `$DOCKER_ARGS_FILE`. Never rely on the CLI finding a `scripts/.isaac_ros_dev-dockerargs`, which this template does not maintain. |
 | C12 | The `CACHED_LOCAL`/global-tag logic MUST be implemented once in `scripts/lib/common.sh` (`isaac_infra::set_image_vars`, `isaac_infra::consistency_guard`, `isaac_infra::stamp_global_cache`) and used identically by `scripts/run_dev.sh` and `scripts/launch.sh`, not duplicated inline. |
 | C13 | `scripts/.isaac-home/.config/isaac-ros-cli/config.yaml`, `scripts/.build_image_layers.yaml` and `scripts/.isaac_ros_common-config` MUST be generated (by `isaac_infra::render_cli_config`, `isaac_infra::render_build_image_layers` and `isaac_infra::render_common_config` respectively), gitignored, and never committed with project-specific content. |
 | C14 | `scripts/docker/Dockerfile.deploy` MUST NOT be referenced by `scripts/.build_image_layers.yaml` or any `isaac-ros activate` invocation. It is built only with plain `docker build`/buildx in `scripts/deploy.sh`. |
 | C15 | `LAUNCH_PKG` and `LAUNCH_FILE` MUST be both `ARG` and `ENV` in `scripts/docker/Dockerfile.deploy`, so they default to `config/project.env` at build time and stay overridable with `docker run -e`. |
 | C16 | `image_key_order` in `scripts/.build_image_layers.yaml` MUST contain exactly one list entry (a dot-joined string); the isaac-ros CLI silently ignores any further entries. |
-| C18 | The `CONFIG_DOCKER_SEARCH_DIRS` entries that `isaac_infra::render_common_config` writes MUST be a fixed, literal list of directories, never a glob such as `src/*/docker`: the CLI's `resolve_dockerfiles()` tests each entry literally and does not expand globs. See "Layer discovery". |
+| C18 | The `CONFIG_DOCKER_SEARCH_DIRS` entries that `isaac_infra::render_common_config` writes MUST be a fixed, literal list of directories, never a glob such as `src/*/docker`: the CLI's `resolve_dockerfiles()` tests each entry literally and does not expand globs. They MUST be ordered `docker`, `../config/docker`, `/etc/isaac-ros-cli/docker`, because the first match wins: otherwise a CLI-shipped Dockerfile such as `Dockerfile.zed` silently replaces a project's vendor layer of the same key. See "Layer discovery". |
 | C19 | `scripts/TEMPLATE_VERSION` MUST exist, contain a single semver-shaped line, and be bumped only by the template repo's maintainer in the same commit as the change it describes. Never bumped downstream, and never accompanied by a changelog file: the git history of the template's `template/main` records *why*, the file only *that* and *how much*. |
 | C20 | `scripts/run_dev.sh` and `scripts/launch.sh` MUST export `HOME` to `isaac_infra::isolated_home`'s directory before every `isaac-ros activate` call, and only after any `isaac_infra::setup_xauth` call in the same script, which needs the real host `$HOME`. Before that override, each MUST export `DOCKER_CONFIG` (defaulting to the real `$HOME/.docker`), or every `docker` call after it loses the user's registry logins. See "Host `$HOME` isolation". `scripts/.isaac-home/` MUST be gitignored. |
 | C21 | Every `*.sh` file in `scripts/entrypoint_additions/` or `config/entrypoint_additions/` MUST match `NN-name.sh` (a two-digit numeric prefix). |
@@ -993,5 +1084,5 @@ Some checks cannot be fully mechanical, and say so when they run:
 | Check | Why it reports `skip` |
 |-------|----------------------|
 | C9 | A downstream property. After a template sync, verify by hand with `git diff template/template/main -- scripts/`. |
-| C5, C6, C14, C16 | These compare generated artifacts, so they are skipped until `./run_dev_orx.sh` has run once. |
+| C5, C8, C14, C16 | These compare generated artifacts, so they are skipped until `./run_dev_orx.sh` has run once. |
 | C24 | Applies only after opting in: with no `.gitlab-ci.yml`, or no `ORX_DEV_IMAGE` in it, no pipeline depends on the name. |

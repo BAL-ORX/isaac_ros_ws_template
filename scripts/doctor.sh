@@ -214,20 +214,6 @@ check_C6() {
     decl="$(code_only scripts/lib/common.sh | grep -F 'IMAGE_CONTEXT_OVERRIDES')"
     grep -q '\[isaac_ros\]' <<<"${decl}" || fail "no context_override declared for isaac_ros"
     grep -q '\[orx\]'       <<<"${decl}" || fail "no context_override declared for orx"
-    grep -q '\[project\]'   <<<"${decl}" || fail "no context_override declared for project"
-    # Vendor keys must NOT get an override, so they default to config/docker/.
-    local layers="scripts/.build_image_layers.yaml"
-    if [[ ! -f "${layers}" ]]; then
-        skip "generated overrides not inspected: run ./run_dev_orx.sh once"
-        return 0
-    fi
-    local key
-    while read -r key; do
-        case "${key}" in noble|isaac_ros|orx|project) continue ;; esac
-        fail "vendor key '${key}' has a context_override; it must default to config/docker/"
-    done < <(awk '/^context_overrides:/{f=1;next}
-                  f && /^[[:space:]]+[A-Za-z_]+:/{k=$1; sub(/:$/,"",k); print k; next}
-                  f && /^[^[:space:]]/{exit}' "${layers}")
     return 0
 }
 
@@ -240,8 +226,20 @@ check_C7() {
 }
 
 check_C8() {
-    code_only config/docker/Dockerfile.project 2>/dev/null | grep -qE '^[[:space:]]*(COPY|ADD)[[:space:]]' \
-        && fail "config/docker/Dockerfile.project COPY/ADDs repo files; only Dockerfile.orx and .deploy may"
+    code_only scripts/lib/common.sh | grep -F 'IMAGE_CONTEXT_OVERRIDES' | grep -q '\[project\]' \
+        && fail "project has a context_override; it must default to config/docker/"
+    local layers="scripts/.build_image_layers.yaml"
+    if [[ ! -f "${layers}" ]]; then
+        skip "generated overrides not inspected: run ./run_dev_orx.sh once"
+        return 0
+    fi
+    local key
+    while read -r key; do
+        case "${key}" in noble|isaac_ros|orx) continue ;; esac
+        fail "key '${key}' has a context_override; it must default to config/docker/"
+    done < <(awk '/^context_overrides:/{f=1;next}
+                  f && /^[[:space:]]+[A-Za-z_]+:/{k=$1; sub(/:$/,"",k); print k; next}
+                  f && /^[^[:space:]]/{exit}' "${layers}")
     return 0
 }
 
@@ -387,6 +385,24 @@ check_C10e() {
     return 0
 }
 
+check_C10f() {
+    code_only scripts/lib/common.sh | grep -q '^isaac_infra::drop_composed_images()' \
+        || fail "isaac_infra::drop_composed_images is not defined in common.sh"
+
+    # The CLI reuses any local image under the composed name, so only an
+    # untag before the CLI call forces a build.
+    local body n_drop n_activate
+    body="$(code_only scripts/lib/common.sh | sed -n '/^isaac_infra::activate_build()/,/^}/p')"
+    n_drop="$(grep -n 'isaac_infra::drop_composed_images' <<<"${body}" | head -1 | cut -d: -f1)"
+    n_activate="$(grep -n 'isaac-ros activate' <<<"${body}" | head -1 | cut -d: -f1)"
+    if [[ -z "${n_drop}" ]]; then
+        fail "activate_build does not drop composed images, so the CLI may reuse a stale one"
+    elif [[ -n "${n_activate}" && "${n_drop}" -gt "${n_activate}" ]]; then
+        fail "activate_build drops composed images after the CLI call, too late to force a build"
+    fi
+    return 0
+}
+
 check_C11() {
     local f
     for f in scripts/run_dev.sh scripts/launch.sh; do
@@ -448,6 +464,8 @@ check_C16() {
 check_C18() {
     grep -q "isaac_infra::render_common_config" scripts/lib/common.sh \
         || fail "isaac_infra::render_common_config not defined in common.sh"
+    code_only scripts/lib/common.sh | grep -qF 'local dirs=(docker ../config/docker /etc/isaac-ros-cli/docker)' \
+        || fail "search dirs are not ordered docker, ../config/docker, /etc/isaac-ros-cli/docker"
     if [[ -f scripts/.isaac_ros_common-config ]] && grep -q '[*?]' scripts/.isaac_ros_common-config; then
         fail "scripts/.isaac_ros_common-config contains a glob character; the CLI does not expand them"
     fi
@@ -631,9 +649,9 @@ CHECKS=(
     "C3|rosdep install confined to Dockerfile.orx and .deploy"
     "C4|colcon build confined to Dockerfile.deploy"
     "C5|image keys come from one discovery pass"
-    "C6|context_overrides set for the fixed keys only"
+    "C6|isaac_ros and orx keep their fixed context_overrides"
     "C7|.dockerignore excludes the colcon artefacts"
-    "C8|Dockerfile.project COPYs no repo files"
+    "C8|project and vendor layers build from config/docker/"
     "C9|scripts/ is untouched downstream"
     "C10|two-pass activate pins ISAAC_ROS_WS per pass"
     "C10a|build and launch stay separate, on public flags"
@@ -641,13 +659,14 @@ CHECKS=(
     "C10c|CLI version guarded before any activate"
     "C10d|git-LFS mirror wraps the build pass"
     "C10e|failed builds abort instead of launching a stale image"
+    "C10f|stale composed images are untagged before building"
     "C11|dockerargs injected via the shared builder"
     "C12|cache-tag logic centralised in common.sh"
     "C13|generated CLI configs are gitignored"
     "C14|Dockerfile.deploy stays out of the CLI build"
     "C15|LAUNCH_PKG/LAUNCH_FILE are ARG and ENV"
     "C16|image_key_order holds exactly one entry"
-    "C18|search dirs are literal paths, never globs"
+    "C18|search dirs are literal paths in a fixed order"
     "C19|TEMPLATE_VERSION is a single semver line"
     "C20|isolated HOME, applied after setup_xauth"
     "C21|entrypoint additions are named NN-name.sh"

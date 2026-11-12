@@ -274,6 +274,24 @@ isaac_infra::clear_global_cache() {
     docker rmi "${CACHED}" &>/dev/null || true
 }
 
+# Remove the CLI's composed image tags (<registry>:isaac_ros-orx..._<md5>-<platform>)
+# so that the next build always runs. The CLI reuses a local image with that
+# tag, and <md5> covers only the Dockerfiles, not src/**/package.xml. A stale
+# tag would therefore return another project's image or miss new rosdep deps.
+# Only the tags are removed; the BuildKit cache keeps unchanged builds fast.
+isaac_infra::drop_composed_images() {
+    local registry ref
+    for registry in "${CACHE_FROM_REGISTRY_NAMES[@]}"; do
+        while read -r ref; do
+            docker rmi "${ref}" &>/dev/null || true
+            if docker image inspect "${ref}" &>/dev/null; then
+                echo "[isaac-infra] WARNING: could not remove '${ref}'; the CLI may reuse it instead of building." >&2
+            fi
+        done < <(docker images --format '{{.Repository}}:{{.Tag}}' "${registry}" \
+                     | grep -E ":isaac_ros-orx[^:]*_[0-9a-f]{32}-" || true)
+    done
+}
+
 # Phase 1 — build/pull the image, WITHOUT starting a container. --build-only is
 # what lets every caller fall through to isaac_infra::activate_start afterwards
 # instead of letting `activate` double as the launch. Extra args are forwarded.
@@ -298,6 +316,8 @@ isaac_infra::activate_build() {
         stale_cache=true
         echo "[isaac-infra] WARNING: could not clear the global '${CACHED}' tag; a failed build may go undetected." >&2
     fi
+
+    isaac_infra::drop_composed_images
 
     isaac_infra::mirror_workspace_for_lfs_check
     ISAAC_ROS_WS="${WORKSPACE}/scripts" \
@@ -400,19 +420,22 @@ isaac_infra::stamp_global_cache() {
 #                            bring their own auxiliary assets (scripts,
 #                            arch-specific package lists, ...) as siblings
 #                            under config/docker/, not the whole repo.
-#   project               — always last among the config/docker/ keys.
+#   project               — always last. Like the vendor layers it gets no
+#                            context override, so it too can COPY only from
+#                            config/docker/ and never reaches src/.
 #
 # A layer whose Dockerfile actually lives inside a package under src/ (e.g. a
 # git submodule) is brought in the same way, via a plain symlink placed at
 # config/docker/Dockerfile.<key> pointing at the package's file — it is then
-# indistinguishable from any other vendor layer here. There is no separate
-# src/*/docker/ auto-discovery: earlier template versions globbed
-# src/*/docker/Dockerfile.* directly, but third-party packages vendored under
-# src/ (e.g. git submodules) routinely ship their own unrelated docker/
-# directory for their own out-of-tree workflows, which that glob could not
-# tell apart from an intentional layer for this template.
+# indistinguishable from any other vendor layer here. There is deliberately no
+# src/*/docker/ auto-discovery: third-party packages vendored under src/ (e.g.
+# git submodules) routinely ship their own unrelated docker/ directory, which a
+# glob could not tell apart from an intentional layer for this template.
 isaac_infra::discover_image_keys() {
     declare -ga IMAGE_KEY_ORDER=(isaac_ros orx)
+    # Overrides are relative to the search dir each Dockerfile is found in:
+    # isaac_ros -> /etc/isaac-ros-cli (the layout the CLI's own Dockerfile
+    # expects), orx -> the workspace root.
     declare -gA IMAGE_CONTEXT_OVERRIDES=([isaac_ros]=".." [orx]="../..")
 
     local f base key
@@ -429,11 +452,10 @@ isaac_infra::discover_image_keys() {
     fi
     IMAGE_KEY_ORDER+=("${vendor_keys[@]}")
     IMAGE_KEY_ORDER+=(project)
-    IMAGE_CONTEXT_OVERRIDES[project]="../.."
 }
 
 # Validate scripts/entrypoint_additions/ (template-level) and
-# config/entrypoint_additions/ (project-level) before config/docker/Dockerfile.project
+# config/entrypoint_additions/ (project-level) before scripts/docker/Dockerfile.orx
 # merges both into /usr/local/bin/scripts/entrypoint_additions/ in the image
 # (the base Isaac ROS image's workspace-entrypoint.sh scans that merged,
 # alphabetically-sorted directory at container start). Since the merge
@@ -537,9 +559,12 @@ declare -ga CACHE_FROM_REGISTRY_NAMES=(nvcr.io/nvidia/isaac/ros)
 # Generate scripts/.isaac_ros_common-config's Dockerfile search dirs. Fixed,
 # literal list — the installed isaac-ros-cli does not glob-expand entries in
 # this file (build_image_layers.py's resolve_dockerfiles() checks
-# Path.is_file() literally), so this must never contain a wildcard.
+# Path.is_file() literally), so this must never contain a wildcard. The CLI
+# takes the first directory that has a key's Dockerfile, so the template's
+# layers win over the project's, and the project's over the CLI's built-ins
+# (it ships e.g. Dockerfile.zed and Dockerfile.realsense).
 isaac_infra::render_common_config() {
-    local dirs=(/etc/isaac-ros-cli/docker docker ../config/docker)
+    local dirs=(docker ../config/docker /etc/isaac-ros-cli/docker)
     {
         echo "CONFIG_DOCKER_SEARCH_DIRS=(${dirs[*]})"
         # build_image_layers.py's Config.load_shell_common_config() reads this
