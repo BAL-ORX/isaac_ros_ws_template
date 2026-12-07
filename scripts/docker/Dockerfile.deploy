@@ -25,23 +25,22 @@ ENV HOST_USER_GID=${HOST_USER_GID:-1000}
 
 # setup workdir
 WORKDIR /workspaces/isaac_ros-dev
-COPY src/ src/
-COPY config/ config/
 
-# Make sure all rosdep dependencies are fulfilled colcon build doesn't need a network call.
-# Only package.xml files are copied here — source changes don't bust this cache layer.
+# Install any rosdep dependency added since the dev image was built, so colcon
+# build doesn't need a network call. Only package.xml files are copied here, so
+# source changes don't bust this cache layer.
+COPY --parents src/**/package.xml ./
 RUN apt-get update \
     && rosdep update --rosdistro ${ROS_DISTRO:-jazzy} \
     && rosdep install --rosdistro ${ROS_DISTRO:-jazzy} --from-paths src --ignore-src -y \
     && rm -rf /var/lib/apt/lists/*
 
-# build workspace
-RUN source /opt/ros/${ROS_DISTRO:-jazzy}/setup.bash \
-    && colcon build \
-        --symlink-install \
-        --base-paths src/ \
-        --cmake-args=-DCMAKE_BUILD_TYPE=Release \
-        --parallel-workers $(nproc)
+# Build with the same script and flags as the dev container, but copy files
+# into install/ instead of symlinking them to src/.
+COPY src/ src/
+COPY config/ config/
+COPY scripts/build_package.sh scripts/
+RUN ORX_SYMLINK_INSTALL=false bash scripts/build_package.sh
 
 ENTRYPOINT ["/usr/local/bin/scripts/workspace-entrypoint.sh"]
 CMD ["bash", "-c", "source /workspaces/isaac_ros-dev/install/setup.bash && ros2 launch ${LAUNCH_PKG} ${LAUNCH_FILE}"]

@@ -555,6 +555,18 @@ check_C23() {
     return 0
 }
 
+check_C25() {
+    local calls
+    calls="$(code_only scripts/launch.sh | grep 'build_package\.sh')"
+    if [[ -z "${calls}" ]]; then
+        fail "launch.sh never calls build_package.sh"
+    elif grep -v 'gosu "\\*${USERNAME}"' <<<"${calls}" | grep -q .; then
+        fail "launch.sh runs build_package.sh as root; wrap it in gosu \"\${USERNAME}\""
+    fi
+    code_only scripts/launch.sh | grep -q 'export PYTHONDONTWRITEBYTECODE=1' \
+        || fail "launch.sh runs ros2 launch as root without PYTHONDONTWRITEBYTECODE=1"
+}
+
 # GitLab resolves `image:` before any script runs, so the CI templates cannot
 # source config/project.env for the dev image name — .gitlab-ci.yml restates it
 # as ORX_DEV_IMAGE. This is the cross-check that keeps the restatement honest.
@@ -673,6 +685,7 @@ CHECKS=(
     "C22|prefix ranges 00-49 template, 50-99 project"
     "C23|no basename shared across the two additions dirs"
     "C24|CI's ORX_DEV_IMAGE matches config/project.env"
+    "C25|launch.sh leaves no root-owned files in the workspace"
     "stale|no references to renamed or removed files"
     "coverage|@constraints and doctor.sh describe the same set"
 )

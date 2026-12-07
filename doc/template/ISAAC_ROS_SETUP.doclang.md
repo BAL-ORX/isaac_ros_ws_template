@@ -672,8 +672,8 @@ Built with plain `docker build`, never referenced from
 | Aspect | Design |
 |--------|--------|
 | Base image | `DEV_IMAGE`, passed as `--build-arg BASE_IMAGE`. Must exist locally; `scripts/deploy.sh` does not pull it. |
-| Source | `COPY src/` and `COPY config/`, the full source rather than just `package.xml`. |
-| Build | `rosdep install` then `colcon build` inside `Dockerfile.deploy`, the only Dockerfile allowed to run `colcon build` (C4). |
+| Source | First `src/**/package.xml` only, for the `rosdep install` layer, so source edits keep its cache. Then the full `src/` and `config/`, plus `scripts/build_package.sh`. |
+| Build | `rosdep install`, then `scripts/build_package.sh` with `ORX_SYMLINK_INSTALL=false`: the dev container's flags and job cap, but `install/` holds copies rather than symlinks into `src/`. `Dockerfile.deploy` is the only Dockerfile allowed to build the workspace (C4). |
 | Overridable at runtime | `LAUNCH_PKG`, `LAUNCH_FILE`: both `ARG` (defaults from `config/project.env`) and `ENV` (C15). `RMW_IMPLEMENTATION`, `ROS_DOMAIN_ID` and `CYCLONEDDS_URI` are inherited `ENV`s. All can be overridden with `docker run -e`. |
 | Entrypoint | The base image's `workspace-entrypoint.sh`. `CMD` sources `install/setup.bash` and runs `ros2 launch ${LAUNCH_PKG} ${LAUNCH_FILE}`. |
 | Not baked in | `--network host` (which `isaac-ros activate` passes to the dev container, and which DDS discovery beyond the host needs), `--privileged` and the udev mount. These are `docker run` flags that the consumer must pass. |
@@ -849,8 +849,14 @@ Runs:
 ```bash
 colcon build --symlink-install --base-paths src/ \
     --cmake-args=-DCMAKE_BUILD_TYPE=Release \
-    --parallel-workers $(nproc)
+    --parallel-workers "${jobs}"
 ```
+
+`ORX_SYMLINK_INSTALL=false` drops `--symlink-install` (the deploy image uses
+it). `jobs` is `nproc` capped at one per 2 GB of available memory, and also sets
+`MAKEFLAGS=-j${jobs} -l${jobs}` unless `MAKEFLAGS` is already set. colcon
+otherwise runs `nproc` packages with `make -j$(nproc)` each, which can exhaust
+a Jetson's RAM.
 
 `--symlink-install` means Python and launch-file edits need no rebuild; C++
 edits do. `rosdep install` is never called here: every dependency is already
@@ -872,8 +878,10 @@ ros2 launch <LAUNCH_PKG> <LAUNCH_FILE>           # inside the container
    `--detach` prepended, starts the container, and registers a `trap` to stop
    it on exit.
 4. If `install/$LAUNCH_PKG/share/$LAUNCH_PKG/package.xml` is missing in the
-   container, builds first.
-5. `docker exec`s the launch command.
+   container, builds first, as the non-root `${USERNAME}` (C25).
+5. `docker exec`s the launch command as root, since camera drivers may need
+   device nodes and sysfs that only the host's vendor udev rules open to the
+   non-root user. Python bytecode caching is off for it (C25).
 
 ## Operation: rebuild the Docker image
 
@@ -1035,7 +1043,7 @@ environment.
 | C5 | `additional_image_keys` (generated `scripts/.isaac-home/.config/isaac-ros-cli/config.yaml`) MUST equal, in order, the dot-sequence of the single `image_key_order` entry in `scripts/.build_image_layers.yaml`, minus the leading `isaac_ros` base key. Both MUST come from one call to `isaac_infra::discover_image_keys`, never be listed by hand. |
 | C6 | The `context_overrides` entries for `isaac_ros` and `orx` MUST resolve to the workspace root. |
 | C7 | `.dockerignore` MUST exclude `build/`, `install/`, `log/` and `.git/`. |
-| C8 | `project` and the discovered vendor keys (`config/docker/Dockerfile.<key>`, including symlinks into `src/<pkg>/docker/`) MUST NOT get a `context_overrides` entry, so they build with `config/docker/` as context and can `COPY` only helper files placed there. Only `scripts/docker/Dockerfile.orx` (from `config/`, `scripts/` and `src/**/package.xml`) and `scripts/docker/Dockerfile.deploy` (from `src/` and `config/`) may `COPY` from the workspace root, which keeps `src/` out of the dev image. |
+| C8 | `project` and the discovered vendor keys (`config/docker/Dockerfile.<key>`, including symlinks into `src/<pkg>/docker/`) MUST NOT get a `context_overrides` entry, so they build with `config/docker/` as context and can `COPY` only helper files placed there. Only `scripts/docker/Dockerfile.orx` (from `config/`, `scripts/` and `src/**/package.xml`) and `scripts/docker/Dockerfile.deploy` (from `src/`, `config/` and `scripts/build_package.sh`) may `COPY` from the workspace root, which keeps `src/` out of the dev image. |
 | C9 | Nothing under `scripts/` is hand-edited per project, with one exception: `scripts/TEMPLATE_VERSION`, bumped only by the template repo's maintainer and never by a downstream project. See `scripts/NOEDIT.md` and "Keeping up with the template" in `doc/template/README.md`. |
 | C10 | The build pass MUST set `ISAAC_ROS_WS=WORKSPACE/scripts` (the only candidate `isaac_ros_common_config_utils.py` checks is `$ISAAC_ROS_WS/../scripts/.build_image_layers.yaml`), and the launch pass MUST set `ISAAC_ROS_WS=WORKSPACE` (the CLI derives the `/workspaces/isaac_ros-dev` bind-mount source from it). Both MUST go through `isaac_infra::activate_build`/`isaac_infra::activate_start` rather than calling `isaac-ros activate` inline, and `ISAAC_DIR` MUST NOT be relied on, since CLI 2.4.0+ ignores it. See "`ISAAC_ROS_WS` overloading". |
 | C10a | Build and launch MUST stay separate `isaac-ros activate` invocations, building with `--build-only`. Both MUST use only public `isaac-ros activate` flags: no importing `isaac_ros_cli` Python modules and no calling `/usr/lib/isaac-ros-cli/run_dev.py` directly, both private surfaces that change between CLI versions. |
@@ -1057,6 +1065,7 @@ environment.
 | C22 | Files in `scripts/entrypoint_additions/` MUST use prefixes `00`-`49`, and files in `config/entrypoint_additions/` prefixes `50`-`99`, so that template scripts always run before project scripts. |
 | C23 | No basename may appear in both `scripts/entrypoint_additions/` and `config/entrypoint_additions/`, since a `COPY` from the second directory would silently overwrite the first. C21-C23 are enforced by `isaac_infra::check_entrypoint_additions`, called identically from `scripts/run_dev.sh` and `scripts/launch.sh` (C12-style centralisation). |
 | C24 | `.gitlab-ci.yml`'s `ORX_DEV_IMAGE` MUST name the same image as `config/project.env`'s `${REGISTRY}/${PROJECT_NAME}:dev`. GitLab resolves a job's `image:` before any script runs, so the CI templates cannot source `project.env`; this is the one place the name is restated, and drift would make CI build and test inside another project's image. A project without a `.gitlab-ci.yml`, or without `ORX_DEV_IMAGE` in it, is exempt. |
+| C25 | `scripts/launch.sh` MUST NOT leave root-owned files in the bind-mounted workspace. Its `docker exec` runs as root, so it MUST run `scripts/build_package.sh` as the container's non-root user (`gosu "${USERNAME}"`), and it MUST export `PYTHONDONTWRITEBYTECODE=1` before the root `ros2 launch`, which would otherwise write `__pycache__` next to the launch files in `install/`. Root-owned entries in `build/`, `install/` or `log/` stop the host user from rebuilding or deleting them. `USERNAME` is an `ENV` of the base image, whose `workspace-entrypoint.sh` maps it to the host uid. |
 
 
 # @validation
