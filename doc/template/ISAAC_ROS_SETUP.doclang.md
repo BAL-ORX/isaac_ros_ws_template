@@ -872,8 +872,10 @@ ros2 launch <LAUNCH_PKG> <LAUNCH_FILE>           # inside the container
    `--detach` prepended, starts the container, and registers a `trap` to stop
    it on exit.
 4. If `install/$LAUNCH_PKG/share/$LAUNCH_PKG/package.xml` is missing in the
-   container, builds first.
-5. `docker exec`s the launch command.
+   container, builds first, as the non-root `${USERNAME}` (C25).
+5. `docker exec`s the launch command as root, since camera drivers may need
+   device nodes and sysfs that only the host's vendor udev rules open to the
+   non-root user. Python bytecode caching is off for it (C25).
 
 ## Operation: rebuild the Docker image
 
@@ -1057,6 +1059,7 @@ environment.
 | C22 | Files in `scripts/entrypoint_additions/` MUST use prefixes `00`-`49`, and files in `config/entrypoint_additions/` prefixes `50`-`99`, so that template scripts always run before project scripts. |
 | C23 | No basename may appear in both `scripts/entrypoint_additions/` and `config/entrypoint_additions/`, since a `COPY` from the second directory would silently overwrite the first. C21-C23 are enforced by `isaac_infra::check_entrypoint_additions`, called identically from `scripts/run_dev.sh` and `scripts/launch.sh` (C12-style centralisation). |
 | C24 | `.gitlab-ci.yml`'s `ORX_DEV_IMAGE` MUST name the same image as `config/project.env`'s `${REGISTRY}/${PROJECT_NAME}:dev`. GitLab resolves a job's `image:` before any script runs, so the CI templates cannot source `project.env`; this is the one place the name is restated, and drift would make CI build and test inside another project's image. A project without a `.gitlab-ci.yml`, or without `ORX_DEV_IMAGE` in it, is exempt. |
+| C25 | `scripts/launch.sh` MUST NOT leave root-owned files in the bind-mounted workspace. Its `docker exec` runs as root, so it MUST run `scripts/build_package.sh` as the container's non-root user (`gosu "${USERNAME}"`), and it MUST export `PYTHONDONTWRITEBYTECODE=1` before the root `ros2 launch`, which would otherwise write `__pycache__` next to the launch files in `install/`. Root-owned entries in `build/`, `install/` or `log/` stop the host user from rebuilding or deleting them. `USERNAME` is an `ENV` of the base image, whose `workspace-entrypoint.sh` maps it to the host uid. |
 
 
 # @validation

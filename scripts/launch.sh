@@ -55,6 +55,13 @@ unset _cached_id
 
 # ── Startup script (runs inside the container via docker exec) ──────────────
 # Host variables expand now; \${...} expands inside the container.
+# docker exec runs it as root. The build drops to the base image's non-root
+# USERNAME (mapped to the host uid) so build/, install/ and log/ stay owned by
+# the host user. ros2 launch stays root: camera drivers need device nodes and
+# sysfs (e.g. RealSense HID iio) that the non-root user reaches only on hosts
+# with the vendor's udev rules. It runs without bytecode caching, since Python
+# would otherwise write root-owned __pycache__ next to the launch files and
+# nodes in install/ and src/.
 read -r -d '' STARTUP <<HEREDOC || true
 set -e
 WS=/workspaces/isaac_ros-dev
@@ -65,10 +72,11 @@ source "/opt/ros/\${ROS_DISTRO:-jazzy}/setup.bash" 2>/dev/null || true
 if [ ! -f "\${WS}/install/${LAUNCH_PKG}/share/${LAUNCH_PKG}/package.xml" ]; then
     echo "[launch] No colcon build found — building..."
     cd "\${WS}"
-    bash "\${WS}/scripts/build_package.sh"
+    gosu "\${USERNAME}" bash "\${WS}/scripts/build_package.sh"
 fi
 
 source "\${WS}/install/setup.bash"
+export PYTHONDONTWRITEBYTECODE=1
 exec ros2 launch ${LAUNCH_PKG} ${LAUNCH_FILE}${LAUNCH_ARGS:+ ${LAUNCH_ARGS}}
 HEREDOC
 
