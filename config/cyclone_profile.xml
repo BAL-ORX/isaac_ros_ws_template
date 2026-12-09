@@ -5,7 +5,12 @@
                 <!-- <NetworkInterface name="lo"  multicast="true" /> -->
                 <NetworkInterface autodetermine="true" priority="default" multicast="default" />
             </Interfaces>
-            <AllowMulticast>true</AllowMulticast>
+            <!-- spdp: multicast for discovery only, data by unicast. Readers on
+                 this host then get data over loopback. With "true", a topic read
+                 by more than one process goes by multicast through the selected
+                 interface (Wi-Fi on a laptop), and the publisher slows to that
+                 link's speed. -->
+            <AllowMulticast>spdp</AllowMulticast>
             <EnableMulticastLoopback>true</EnableMulticastLoopback>
             <MaxMessageSize>65500B</MaxMessageSize>
         </General>
