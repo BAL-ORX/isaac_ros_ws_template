@@ -23,7 +23,7 @@ explains the design.
 | `doctor.gitlab-ci.yml` | `scripts/doctor.sh`. On by default. | docker | Nothing beyond `ubuntu:24.04`, `git` and `git-lfs`. |
 | `lint.gitlab-ci.yml` | `shellcheck` and `yamllint` | docker | Nothing; both come from apt. |
 | `colcon.gitlab-ci.yml` | `colcon build`, then `colcon test`, and the [arm64 badge](#badges) | docker | Pull access to `$ORX_DEV_IMAGE`, and to any [submodules](#submodules). |
-| `image-dev.gitlab-ci.yml` | Build and push the `:dev` image when its inputs change, or on a schedule | **shell** | Docker, isaac-ros-cli >= 2.4.0, push access to the registry, access to any [submodules](#submodules). |
+| `image-dev.gitlab-ci.yml` | Build and push the `:dev` image when its inputs change, or on a schedule | **shell** | Docker, isaac-ros-cli >= 2.7.0, push access to the registry, access to any [submodules](#submodules). |
 | `image-deploy.gitlab-ci.yml` | Build the `:deploy` image on `:dev` once the tests pass, and push it | **shell** | Docker, pull access to `$ORX_DEV_IMAGE`, push access to the registry, access to any [submodules](#submodules). |
 | `package.gitlab-ci.yml` | Build `.deb`s on a tag and publish them | docker | Pull access to `$ORX_DEV_IMAGE`, `$DEPLOY_TOKEN`, access to any [submodules](#submodules). |
 
@@ -178,7 +178,7 @@ Set these in the root `.gitlab-ci.yml`, or per project in
 | Variable | Used by | What it is |
 |----------|---------|------------|
 | `ORX_DOCKER_TAG` | doctor, lint, colcon, package | Tag of any docker-executor runner. |
-| `ORX_SHELL_TAG` | image-dev, image-deploy | Tag of a **shell**-executor runner with Docker and isaac-ros-cli >= 2.4.0. |
+| `ORX_SHELL_TAG` | image-dev, image-deploy | Tag of a **shell**-executor runner with Docker and isaac-ros-cli >= 2.7.0. |
 | `ORX_ARM64` | colcon, image-dev, image-deploy, package | `"true"` to also build and test for arm64, after amd64. See [Architectures](#architectures). |
 | `ORX_DEV_IMAGE` | colcon, image-deploy, package | The dev image the jobs run in. Must equal `${REGISTRY}/${PROJECT_NAME}:dev` from `config/project.env`. `image:dev:*` overrides it on branches that change the image, so set it in `.gitlab-ci.yml`, not as a project variable, which would take precedence. |
 | `ORX_PKG_DIR` | package | Package directory to release, e.g. `src/my_pkg`. No default. |

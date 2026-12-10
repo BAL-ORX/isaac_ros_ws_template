@@ -46,7 +46,7 @@ fi" >> ~/.bashrc
 # Source ROS 
 echo "
 # Source ROS underlay and workspace
-source /opt/ros/\${ROS_DISTRO:-jazzy}/setup.bash 2>/dev/null || true
+source /opt/ros/\${ROS_DISTRO:-lyrical}/setup.bash 2>/dev/null || true
 source /workspaces/isaac_ros-dev/install/setup.bash 2>/dev/null || true
 " >> ~/.bashrc
 

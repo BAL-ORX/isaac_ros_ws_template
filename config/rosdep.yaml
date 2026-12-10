@@ -1,0 +1,10 @@
+# rosdep.yaml — project rosdep rules
+#
+# Maps rosdep keys that neither NVIDIA's list, the ORX registry nor rosdistro
+# resolves, typically packages that apt has but rosdistro does not index for
+# this distro. Changes take effect after ./run_dev_orx.sh --rebuild.
+#
+# zstd_image_transport:
+#   ubuntu:
+#     noble: [ros-lyrical-zstd-image-transport]
+{}

@@ -52,7 +52,7 @@
   script:
     # Sourced before the strict-mode-free part of the job: ROS setup scripts
     # reference unset variables, which is fine here but fatal under `set -u`.
-    - . "/opt/ros/${ROS_DISTRO:-jazzy}/setup.bash"
+    - . "/opt/ros/${ROS_DISTRO:-lyrical}/setup.bash"
     - . install/setup.bash
     - colcon test --base-paths src/ --parallel-workers "$(nproc)"
     # Fails the job if any test failed, after printing the failing assertions.

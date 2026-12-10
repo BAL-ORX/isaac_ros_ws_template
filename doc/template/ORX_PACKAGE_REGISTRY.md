@@ -11,7 +11,7 @@ project's image build installs them through `rosdep`.
 
 ## Quick start
 
-Run these commands on a machine with ROS 2 Jazzy, such as the dev container.
+Run these commands on a machine with ROS 2 Lyrical, such as the dev container.
 `<pkg_dir>` is the package's directory, and the `.deb` is written to its parent
 directory:
 
@@ -35,13 +35,19 @@ can read it without a token. Writing requires a `DEPLOY_TOKEN` with the
 
 | Namespace | Holds | Used by |
 | --- | --- | --- |
-| `generic/noble-amd64/main/` | amd64 `.deb`s and their apt index | x86-64 workstations |
-| `generic/noble-arm64/main/` | arm64 `.deb`s and their apt index | Jetson (the datahub) |
-| `generic/rosdep-index/main/bal-orx.yaml` | rosdep key → `.deb` name, for all platforms | `rosdep` everywhere |
+| `generic/lyrical-noble-amd64/main/` | amd64 `.deb`s and their apt index | x86-64 workstations |
+| `generic/lyrical-noble-arm64/main/` | arm64 `.deb`s and their apt index | Jetson (the datahub) |
+| `generic/rosdep-index/main/bal-orx-lyrical.yaml` | rosdep key → `.deb` name, for all platforms | `rosdep` everywhere |
 
-Both platforms run Ubuntu 24.04 `noble`, since that is also the JetPack
-userspace for Isaac ROS 4.5. The two pools therefore differ only in
-architecture.
+Each namespace is `<distro>-<os_version>-<arch>`, and each ROS distro has its
+own `bal-orx-<distro>.yaml`. Both platforms run Ubuntu 24.04 `noble`, which is
+also the JetPack 7.2 userspace for Isaac ROS 5.1, so the two Lyrical pools
+differ only in architecture. Jazzy runs on `noble` too, which is why the distro
+is part of every name: rosdep's format has no distro level, so one shared file
+could map a key to either `ros-jazzy-orx-*` or `ros-lyrical-orx-*`, not both.
+
+Projects on template 0.7 (Isaac ROS 4.5, Jazzy) still read the older
+`noble-<arch>` namespaces and `bal-orx.yaml`. Nothing in 1.0 writes to them.
 
 ### One rosdep entry for both architectures
 
@@ -54,7 +60,7 @@ atracsys_msgs:
     noble:
       apt:
         packages:
-        - ros-jazzy-orx-atracsys-msgs
+        - ros-lyrical-orx-atracsys-msgs
 ```
 
 This works because the package *name* is the same on both architectures. Only
@@ -62,27 +68,28 @@ the `.deb` filename and the `Architecture:` field differ, and apt picks the
 right binary from each platform's pool. Two consequences follow:
 
 - **Publishing for one architecture advertises the package on both.** Suppose a
-  package exists only in `noble-amd64`. rosdep on the Jetson still resolves it,
-  and `apt-get install` then fails with "has no installation candidate". The
-  tooling does not keep the pools in step, so this is a manual job (see
+  package exists only in `lyrical-noble-amd64`. rosdep on the Jetson still
+  resolves it, and `apt-get install` then fails with "has no installation
+  candidate". The tooling does not keep the pools in step, so this is a manual
+  job (see
   [Checking that both pools match](#checking-that-both-pools-match)).
-- **Publishes from the two platforms race on `bal-orx.yaml`.** Run only one
+- **Publishes from the two platforms race on `bal-orx-<distro>.yaml`.** Run only one
   publish at a time, including across platforms.
 
 ### How images consume it
 
-`scripts/docker/Dockerfile.orx` adds `bal-orx.yaml` to rosdep's sources. It
-then mirrors the namespace for the build platform (chosen by
-`dpkg --print-architecture`) into `/opt/orx-repo`, which apt reads as a local
-`file:` source. If a namespace has no published `Packages` file yet, the build
-on that platform fails at the `curl`. So publish to a namespace before building
-against it, and never delete or rename a namespace that is in use.
+`scripts/docker/Dockerfile.orx` adds `bal-orx-${ROS_DISTRO}.yaml` to rosdep's
+sources. It then mirrors the namespace for the build platform (chosen by
+`${ROS_DISTRO}` and `dpkg --print-architecture`) into `/opt/orx-repo`, which apt
+reads as a local `file:` source. A namespace with no published `Packages` file
+yet is mirrored as an empty repository, and `rosdep install` then names any
+package it cannot find. Never delete or rename a namespace that is in use.
 
 The mirror works around a GitLab bug. UZH's GitLab redirects registry downloads
 to object storage with a `Last-Modified: 0` header. apt rejects that header
 (`Unknown date format Bad header data`), yet `apt-get update` still exits 0, so
 the build only fails later at `rosdep install` with
-`Unable to locate package ros-jazzy-orx-*`. curl accepts the header. Once the
+`Unable to locate package ros-lyrical-orx-*`. curl accepts the header. Once the
 server is fixed, `Dockerfile.orx` can return to a plain `deb https://...`
 source.
 
@@ -125,7 +132,7 @@ cross-building:
 
 | Variable | Default |
 | --- | --- |
-| `ROS_DISTRO` | `jazzy` |
+| `ROS_DISTRO` | `lyrical` |
 | `OS_NAME` | `ubuntu` |
 | `OS_VERSION` | `noble` |
 | `ARCH` | output of `dpkg --print-architecture` |
@@ -135,7 +142,7 @@ cross-building:
 tags through rosdep. An internal dependency, e.g. `data_annotation_msgs` for
 `data_annotator`, must already be published before you build. It must also be
 published for the platform you build on, because bloom only needs the name
-from `bal-orx.yaml` but the build installs the dependency's binary.
+from `bal-orx-<distro>.yaml` but the build installs the dependency's binary.
 
 ### `publish`
 
@@ -143,8 +150,9 @@ from `bal-orx.yaml` but the build installs the dependency's binary.
 DEPLOY_TOKEN=<name>:<token> ./scripts/package_registry.sh publish <deb_file>...
 ```
 
-`ARCH` and `OS_VERSION` select the namespace, so the same command publishes to
-`noble-amd64` from a workstation and to `noble-arm64` from the Jetson.
+`ROS_DISTRO`, `OS_VERSION` and `ARCH` select the namespace, so the same command
+publishes to `lyrical-noble-amd64` from a workstation and to
+`lyrical-noble-arm64` from the Jetson.
 Publishing is incremental:
 
 1. Fetch the namespace's current `Packages` file.
@@ -153,7 +161,7 @@ Publishing is incremental:
    republishing a version replaces its entry.
 4. Regenerate `Packages.gz` and `Release`, and upload them along with the new
    `.deb`s. Existing `.deb`s are never downloaded or re-uploaded.
-5. Set each new package's key in `bal-orx.yaml` and upload that file too. The
+5. Set each new package's key in `bal-orx-<distro>.yaml` and upload that file too. The
    key is the package name without `ros-<distro>-orx-`, with dashes turned
    back into underscores.
 
@@ -164,14 +172,15 @@ including across platforms.
 
 bloom always names packages `ros-<distro>-<pkgname>`. To tell internal packages
 apart from upstream ones, `build` renames the result to
-`ros-<distro>-orx-<pkgname>`, e.g. `ros-jazzy-orx-data-annotator`. It does this
+`ros-<distro>-orx-<pkgname>`, e.g. `ros-lyrical-orx-data-annotator`. It does this
 by substituting the name in `debian/control`, `debian/changelog` and
 `debian/rules`. Those files are bloom's stable output, so this does not depend
 on bloom's internals. `Depends:` lines on other ORX packages are already
-correct, because bloom resolved them through `bal-orx.yaml` before the rename.
+correct, because bloom resolved them through `bal-orx-<distro>.yaml` before the
+rename.
 
 Never put the architecture into `DEB_NAME_INSERT` or into the package name. The
-single `bal-orx.yaml` entry for both platforms relies on the name being the
+single `bal-orx-<distro>.yaml` entry for both platforms relies on the name being the
 same.
 
 ## Versioning
@@ -197,9 +206,9 @@ same.
 
 ### Publishing from the Jetson
 
-Use the same commands with no overrides. `OS_VERSION` defaults to `noble` and
-`ARCH` resolves to `arm64`, which targets `noble-arm64`. Run `--setup` on the
-Jetson once first.
+Use the same commands with no overrides. `ROS_DISTRO` defaults to `lyrical`,
+`OS_VERSION` to `noble`, and `ARCH` resolves to `arm64`, which targets
+`lyrical-noble-arm64`. Run `--setup` on the Jetson once first.
 
 ### Checking that both pools match
 
@@ -207,7 +216,7 @@ Nothing checks that a package published for one architecture also exists for
 the other. To list what each pool holds (no token needed):
 
 ```bash
-for ns in noble-amd64 noble-arm64; do
+for ns in lyrical-noble-amd64 lyrical-noble-arm64; do
     echo "== ${ns}"
     curl -sL "https://gitlab.uzh.ch/api/v4/projects/14021/packages/generic/${ns}/main/Packages" \
         | grep -E '^(Package|Version):' | paste - -
@@ -219,10 +228,11 @@ platform, then fails at `apt-get install`.
 
 ### Adding a platform
 
-1. On the new build host, run `--setup`, then `build` and `publish`.
-   `OS_VERSION` and `ARCH` default to the host's own values, so the packages
-   land in a new `generic/<os_version>-<arch>/main/` namespace.
-2. `bal-orx.yaml` needs no new file. A new codename adds an
+1. On the new build host, run `--setup`, then `build` and `publish`. `ARCH`
+   defaults to the host's architecture, but `OS_VERSION` is fixed to `noble`,
+   so set it for a host on another codename. The packages land in a new
+   `generic/<distro>-<os_version>-<arch>/main/` namespace.
+2. `bal-orx-<distro>.yaml` needs no new file. A new codename adds an
    `<os_name>/<codename>` entry under the existing keys, and `noble` reuses the
    shared entry.
 3. `Dockerfile.orx` hardcodes `noble` and derives the architecture. A new

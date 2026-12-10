@@ -21,7 +21,7 @@ scope: >
 
 ## What this environment is
 
-A Docker-based ROS 2 Jazzy development environment built on the **Isaac ROS
+A Docker-based ROS 2 Lyrical development environment built on the **Isaac ROS
 CLI** (`isaac-ros activate`), with CUDA and project dependencies pre-installed
 in the image. The **workspace root on the host is bind-mounted** at
 `/workspaces/isaac_ros-dev`, so every edit on the host is instantly visible in
@@ -96,6 +96,7 @@ WORKSPACE/
 ├── config/                     — VISIBLE, project-specific
 │   ├── project.env             — PROJECT_NAME, REGISTRY, LAUNCH_PKG, LAUNCH_FILE, DEPLOY_TAG
 │   ├── cyclone_profile.xml     — CycloneDDS network config
+│   ├── rosdep.yaml             — project rosdep rules for keys no other source maps
 │   ├── config.yaml             — default launch args, ROS params, non-ROS settings
 │   ├── dockerargs              — extra `docker run` flags for the dev container
 │   ├── entrypoint_additions/   — project container-startup scripts (NN 50-99)
@@ -179,8 +180,11 @@ changes the image config and adds no layer.
 `Dockerfile.orx` wires the image to the BAL-ORX registry, so that a
 `package.xml` can `<depend>` on an internal ORX package and the
 `rosdep install` in the same layer resolves it. It adds
-`rosdep-index/main/bal-orx.yaml` as a rosdep source. It also curls the build
-platform's `noble-<arch>/main` flat apt repository into `/opt/orx-repo`,
+`rosdep-index/main/bal-orx-${ROS_DISTRO}.yaml` as a rosdep source, and
+`config/rosdep.yaml` (as `05-orx-project.list`, after the base image's
+`00-nvidia-isaac.list`) for keys no other source maps. apt Recommends are off
+for this and every later layer. It also curls
+the build platform's `${ROS_DISTRO}-noble-<arch>/main` flat apt repository into `/opt/orx-repo`,
 because apt cannot parse the registry's `Last-Modified: 0` redirect header.
 The mirror shares the `rosdep install` layer, keyed on `src/**/package.xml`.
 
@@ -352,7 +356,7 @@ DOCKER_ARGS_FILE (position 1) contains:
 ## `ISAAC_ROS_WS` overloading — the two-pass activate split
 
 **Verified CLI behaviour** (read from isaac-ros-cli 2.4.0's sources and
-re-executed offline against them). `ISAAC_ROS_WS` is the only lever the CLI
+re-executed offline against them; the files involved are unchanged in 2.7.0). `ISAAC_ROS_WS` is the only lever the CLI
 offers, and it drives both the config lookups and the container's bind-mount
 source. `ISAAC_DIR` is **not** a second lever: `commands/activate/docker.py`'s
 `_get_isaac_ros_ws_from_environment()` prefers `$ISAAC_ROS_WS` and passes it to
@@ -386,8 +390,8 @@ use only the CLI's public flags (C10a):
 | build | `isaac_infra::activate_build` | `isaac-ros activate --build-only` | `WORKSPACE/scripts` |
 | launch | `isaac_infra::activate_start` | `isaac-ros activate --start-only` | `WORKSPACE` |
 
-`--build-only` and `--start-only` need CLI 2.4.0 or newer, which
-`isaac_infra::require_cli_version` checks (C10c). They keep `activate` from
+`--build-only` and `--start-only` need CLI 2.4.0 or newer, and the Lyrical base
+image needs 2.7.0, which `isaac_infra::require_cli_version` checks (C10c). They keep `activate` from
 doubling as the launch, so every path through `scripts/run_dev.sh` ends in a
 single `activate_start`.
 
@@ -451,7 +455,7 @@ machines:
 | # | Bug | Where |
 |---|-----|-------|
 | 1 | `git lfs ls-files` prints root-relative paths but computes each `*`/`-` marker with a bare `stat()` against the **process cwd**. Run from a subdirectory, every stat misses and every file is reported `-`. | git-lfs **≤ 3.4.x**; fixed in 3.5.0 |
-| 2 | `check_lfs_files(isaac_dir)` runs `git lfs ls-files` with `cwd=isaac_dir`, then checks `os.path.exists(os.path.join(isaac_dir, path))`. The build pass sets `ISAAC_ROS_WS=WORKSPACE/scripts`, so the join yields `WORKSPACE/scripts/src/…`. | isaac-ros-cli 2.4.0 `run_dev.py` |
+| 2 | `check_lfs_files(isaac_dir)` runs `git lfs ls-files` with `cwd=isaac_dir`, then checks `os.path.exists(os.path.join(isaac_dir, path))`. The build pass sets `ISAAC_ROS_WS=WORKSPACE/scripts`, so the join yields `WORKSPACE/scripts/src/…`. | isaac-ros-cli 2.4.0 to 2.7.0 `run_dev.py` |
 
 Bug 2's join sits behind an `if "-" in line.split()[1]` gate that only bug 1
 opens. Together, the CLI exits 1 on an intact tree. A `git lfs status` entry
@@ -676,7 +680,7 @@ Built with plain `docker build`, never referenced from
 | Build | `rosdep install`, then `scripts/build_package.sh` with `ORX_SYMLINK_INSTALL=false`: the dev container's flags and job cap, but `install/` holds copies rather than symlinks into `src/`. `Dockerfile.deploy` is the only Dockerfile allowed to build the workspace (C4). |
 | Overridable at runtime | `LAUNCH_PKG`, `LAUNCH_FILE`: both `ARG` (defaults from `config/project.env`) and `ENV` (C15). `RMW_IMPLEMENTATION`, `ROS_DOMAIN_ID` and `CYCLONEDDS_URI` are inherited `ENV`s. All can be overridden with `docker run -e`. |
 | Entrypoint | The base image's `workspace-entrypoint.sh`. `CMD` sources `install/setup.bash` and runs `ros2 launch ${LAUNCH_PKG} ${LAUNCH_FILE}`. |
-| Not baked in | `--network host` (which `isaac-ros activate` passes to the dev container, and which DDS discovery beyond the host needs), `--privileged` and the udev mount. These are `docker run` flags that the consumer must pass. |
+| Not baked in | `--gpus all`, `--network host` (which `isaac-ros activate` passes to the dev container, and which DDS discovery beyond the host needs), `--privileged` and the udev mount. These are `docker run` flags that the consumer must pass. |
 
 ## CI/CD pipelines — opt-in templates
 
@@ -973,10 +977,10 @@ DEPLOY_TAG="<DEPLOY_TAG>"
 
 ## Step 4 — Edit `config/docker/Dockerfile.project`
 
-Add only packages that no `src/*/package.xml` declares, mapped to `ros-jazzy-*`
+Add only packages that no `src/*/package.xml` declares, mapped to `ros-${ROS_DISTRO}-*`
 apt packages where available.
 
-- Do NOT install `ros-jazzy-rmw-cyclonedds-cpp`; `Dockerfile.orx` has it (C2).
+- Do NOT install `ros-${ROS_DISTRO}-rmw-cyclonedds-cpp`; `Dockerfile.orx` has it (C2).
 - Do NOT run `rosdep install`; `Dockerfile.orx` already resolves every
   `src/**/package.xml` (C3).
 - The build context is `config/docker/` (C8). Put helper files, e.g. an
@@ -988,7 +992,7 @@ ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
 
 # RUN apt-get update && apt-get install -y --no-install-recommends \
-#     ros-jazzy-my-dep \
+#     ros-lyrical-my-dep \
 #     && rm -rf /var/lib/apt/lists/*
 ```
 
@@ -1037,7 +1041,7 @@ environment.
 | ID | Constraint |
 |----|-----------|
 | C1 | `CYCLONEDDS_URI` MUST NOT appear in `config/dockerargs`. |
-| C2 | `ros-jazzy-rmw-cyclonedds-cpp` MUST be installed in `scripts/docker/Dockerfile.orx`, not in `config/docker/Dockerfile.project`. |
+| C2 | `ros-${ROS_DISTRO}-rmw-cyclonedds-cpp` MUST be installed in `scripts/docker/Dockerfile.orx`, not in `config/docker/Dockerfile.project`. |
 | C3 | `rosdep install` MUST NOT be called outside `scripts/docker/Dockerfile.orx` and `scripts/docker/Dockerfile.deploy`. |
 | C4 | `colcon build` MUST NOT be called in any Dockerfile **except** `scripts/docker/Dockerfile.deploy`, which deliberately bakes a full build into the image. |
 | C5 | `additional_image_keys` (generated `scripts/.isaac-home/.config/isaac-ros-cli/config.yaml`) MUST equal, in order, the dot-sequence of the single `image_key_order` entry in `scripts/.build_image_layers.yaml`, minus the leading `isaac_ros` base key. Both MUST come from one call to `isaac_infra::discover_image_keys`, never be listed by hand. |
@@ -1048,7 +1052,7 @@ environment.
 | C10 | The build pass MUST set `ISAAC_ROS_WS=WORKSPACE/scripts` (the only candidate `isaac_ros_common_config_utils.py` checks is `$ISAAC_ROS_WS/../scripts/.build_image_layers.yaml`), and the launch pass MUST set `ISAAC_ROS_WS=WORKSPACE` (the CLI derives the `/workspaces/isaac_ros-dev` bind-mount source from it). Both MUST go through `isaac_infra::activate_build`/`isaac_infra::activate_start` rather than calling `isaac-ros activate` inline, and `ISAAC_DIR` MUST NOT be relied on, since CLI 2.4.0+ ignores it. See "`ISAAC_ROS_WS` overloading". |
 | C10a | Build and launch MUST stay separate `isaac-ros activate` invocations, building with `--build-only`. Both MUST use only public `isaac-ros activate` flags: no importing `isaac_ros_cli` Python modules and no calling `/usr/lib/isaac-ros-cli/run_dev.py` directly, both private surfaces that change between CLI versions. |
 | C10b | `--build-only` MUST NOT be combined with `--use-cached-build-image`: `run_dev.py`'s `ensure_image_available()` returns immediately, so the build silently no-ops and leaves `CACHED` stale. |
-| C10c | `scripts/run_dev.sh` and `scripts/launch.sh` MUST call `isaac_infra::require_cli_version` before any activate call: `--build-only`/`--start-only` need isaac-ros-cli >= 2.4.0, and an older CLI fails with an opaque click usage error. |
+| C10c | `scripts/run_dev.sh` and `scripts/launch.sh` MUST call `isaac_infra::require_cli_version` before any activate call: `--build-only`/`--start-only` need isaac-ros-cli >= 2.4.0, and an older CLI fails with an opaque click usage error. The minimum is 2.7.0, the first CLI tested with the Lyrical base image. |
 | C10d | `isaac_infra::activate_build` MUST call `isaac_infra::mirror_workspace_for_lfs_check` before `isaac-ros activate` and `isaac_infra::unmirror_workspace_for_lfs_check` after it, preserving the CLI's exit status across the cleanup. The mirrored directories MUST be derived from `git lfs ls-files` run at the workspace **root**, never from a blanket `WORKSPACE/*/` glob, which would mirror `build/`/`install/`/`log/` as symlinks that no `.gitignore` rule ending in `/` can match. Every mirrored directory MUST have a matching `scripts/<dir>` line in `.gitignore`, for interrupted builds. See "git-LFS false positive in the build pass". |
 | C10e | `isaac_infra::activate_build` MUST NOT treat `isaac-ros activate`'s exit status as the build's result, because the CLI always exits 0 (see "Build failures are invisible to the caller"). It MUST remove the global `CACHED` tag before the CLI call, check that the tag exists afterwards, and return non-zero if it does not, so that callers under `set -e` abort. A failed build MUST NOT reach any `docker tag "${CACHED}" ...` in `scripts/run_dev.sh`, which would stamp another project's image as this project's `CACHED_LOCAL`/`DEV_IMAGE`. |
 | C10f | `isaac_infra::activate_build` MUST call `isaac_infra::drop_composed_images` before `isaac-ros activate`. The CLI skips the build whenever an image under the composed name exists locally, and that name hashes only the layer Dockerfiles, so a leftover image can lack new `package.xml` dependencies or belong to another project. See "The CLI reuses stale images". |

@@ -1,7 +1,7 @@
 # Isaac ROS workspace template
 
-A containerised ROS 2 Jazzy workspace built on NVIDIA's
-[Isaac ROS](https://nvidia-isaac-ros.github.io/) images. Put your ROS packages
+A containerised ROS 2 Lyrical workspace built on NVIDIA's
+[Isaac ROS](https://nvidia-isaac-ros.github.io/) 5.1 images. Put your ROS packages
 in `src/` and describe your project in `config/`. Three scripts then give you a
 GPU-enabled dev container, a one-command launch and a standalone deploy image.
 
@@ -44,9 +44,9 @@ visible on the other immediately.
 
 - An NVIDIA GPU host (x86-64 or Jetson) with Docker and the NVIDIA Container
   Toolkit.
-- The `isaac-ros` CLI, version 2.4.0 or newer, and a `docker login nvcr.io`.
+- The `isaac-ros` CLI, version 2.7.0 (Isaac ROS 5.1) or newer, and a `docker login nvcr.io`.
   Both are covered in
-  [NVIDIA's setup guide](https://nvidia-isaac-ros.github.io/getting_started/dev_env_setup.html).
+  [NVIDIA's getting started guide](https://nvidia-isaac-ros.github.io/getting_started).
 
 Check the host with:
 
@@ -119,6 +119,7 @@ require editing `scripts/`, it almost certainly belongs in `config/` instead.
 | `config/docker/Dockerfile.project` | apt or pip packages that no `package.xml` declares. |
 | `config/docker/Dockerfile.<key>` | Optional extra image layers, e.g. a camera SDK. See [Extra image layers](#extra-image-layers). |
 | `config/cyclone_profile.xml` | DDS network settings. See [Networking](#networking). |
+| `config/rosdep.yaml` | rosdep rules for keys no other source maps. See [Dependencies](#dependencies). |
 | `config/dockerargs` | Extra `docker run` flags for the dev container, one per line. |
 | `config/config.yaml` | Defaults for your code: launch arguments, ROS parameters and non-ROS settings. Also baked into the deploy image. The comment at the top of the file describes its sections and their priority. |
 | `config/entrypoint_additions/` | Scripts that run at container start. See [its README](../../config/entrypoint_additions/README.md). |
@@ -128,15 +129,28 @@ require editing `scripts/`, it almost certainly belongs in `config/` instead.
 
 Declare ROS dependencies in each package's `package.xml`. The image build
 installs them with `rosdep`, including internal BAL-ORX packages from the
-[ORX package registry](ORX_PACKAGE_REGISTRY.md). Add to
-`config/docker/Dockerfile.project` only what `rosdep` cannot resolve:
+[ORX package registry](ORX_PACKAGE_REGISTRY.md). apt Recommends are not
+installed.
+
+If `rosdep` has no rule for a key but apt has the package, which happens with
+packages rosdistro does not index for this distro, map it in
+`config/rosdep.yaml`:
+
+```yaml
+zstd_image_transport:
+  ubuntu:
+    noble: [ros-lyrical-zstd-image-transport]
+```
+
+Add to `config/docker/Dockerfile.project` only what has no apt package for
+`rosdep` to install:
 
 ```dockerfile
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ros-jazzy-my-dep \
+    ros-lyrical-my-dep \
     && rm -rf /var/lib/apt/lists/*
 ```
 
@@ -150,7 +164,7 @@ The image is built in layers, each on top of the previous one:
 
 | Layer | Dockerfile | Contents |
 | --- | --- | --- |
-| `isaac_ros` | shipped with the `isaac-ros` CLI | CUDA, ROS 2 Jazzy, Isaac ROS |
+| `isaac_ros` | shipped with the `isaac-ros` CLI | CUDA, ROS 2 Lyrical, Isaac ROS |
 | `orx` | `scripts/docker/Dockerfile.orx` | CycloneDDS, BAL-ORX package sources, `rosdep install` for every `src/**/package.xml`, entrypoint additions |
 | *vendor* (optional) | `config/docker/Dockerfile.<key>` | heavy project-specific installs, e.g. a ZED SDK |
 | `project` | `config/docker/Dockerfile.project` | your extra apt packages |
@@ -212,13 +226,13 @@ workstation and a Jetson can each push, and each pulls its own image back.
 Run it on any machine:
 
 ```bash
-docker run -it --rm --network host --privileged --volume /run/udev:/run/udev:ro \
+docker run -it --rm --gpus all --network host --privileged --volume /run/udev:/run/udev:ro \
     <REGISTRY>/<PROJECT_NAME>:<DEPLOY_TAG>
 ```
 
-These three flags can't be baked into an image. `--network host` lets DDS
-discovery reach the host's network, just as the dev container does.
-`--privileged` and the udev mount give access to devices. Every other setting
+These flags can't be baked into an image. `--gpus all` gives the GPU.
+`--network host` lets DDS discovery reach the host's network, just as the dev
+container does. `--privileged` and the udev mount give access to devices. Every other setting
 has a baked-in default that `docker run` can override:
 
 | To change | Add |

@@ -19,7 +19,7 @@ WORKSPACE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=lib/registry.sh
 source "${WORKSPACE}/scripts/lib/registry.sh"
 
-ROS_DISTRO="${ROS_DISTRO:-jazzy}"
+ROS_DISTRO="${ROS_DISTRO:-lyrical}"
 OS_NAME="${OS_NAME:-ubuntu}"
 OS_VERSION="${OS_VERSION:-noble}"
 ARCH="${ARCH:-$(dpkg --print-architecture)}"
@@ -75,9 +75,10 @@ cmd_publish() {
     [[ ${#debs[@]} -gt 0 ]] || { echo "Usage: $0 publish <deb_file>..." >&2; exit 1; }
     : "${DEPLOY_TOKEN:?DEPLOY_TOKEN must be <token-name>:<token>, with write_package_registry scope}"
 
-    local platform_url rosdep_url
-    platform_url="$(isaac_infra::registry_platform_url "${OS_VERSION}" "${ARCH}")"
+    local platform_url rosdep_url rosdep_file
+    platform_url="$(isaac_infra::registry_platform_url "${ROS_DISTRO}" "${OS_VERSION}" "${ARCH}")"
     rosdep_url="$(isaac_infra::registry_rosdep_url)"
+    rosdep_file="$(isaac_infra::registry_rosdep_file "${ROS_DISTRO}")"
 
     local workdir
     workdir="$(mktemp -d)"
@@ -98,7 +99,7 @@ cmd_publish() {
     ( cd "${workdir}/index" && apt-ftparchive release . > Release )
 
     echo "[publish] Updating rosdep index..."
-    isaac_infra::fetch_optional "${rosdep_url}/${REGISTRY_ROSDEP_KEY_FILE}" "${workdir}/${REGISTRY_ROSDEP_KEY_FILE}" >/dev/null
+    isaac_infra::fetch_optional "${rosdep_url}/${rosdep_file}" "${workdir}/${rosdep_file}" >/dev/null
     local strip_prefix="ros-${ROS_DISTRO}-${DEB_NAME_INSERT}-"
     for deb in "${debs[@]}"; do
         local deb_pkg_name rosdep_key
@@ -110,7 +111,7 @@ cmd_publish() {
             continue
         fi
         echo "[publish]   ${rosdep_key} -> ${deb_pkg_name}"
-        isaac_infra::update_rosdep_yaml "${workdir}/${REGISTRY_ROSDEP_KEY_FILE}" "${rosdep_key}" "${deb_pkg_name}" "${OS_NAME}" "${OS_VERSION}"
+        isaac_infra::update_rosdep_yaml "${workdir}/${rosdep_file}" "${rosdep_key}" "${deb_pkg_name}" "${OS_NAME}" "${OS_VERSION}"
     done
 
     echo "[publish] Uploading to ${platform_url}/ and ${rosdep_url}/ ..."
@@ -121,9 +122,9 @@ cmd_publish() {
         curl --fail --silent --show-error --user "${DEPLOY_TOKEN}" --upload-file "${f}" "${platform_url}/${name}"
         echo ""
     done
-    echo "  - ${rosdep_url}/${REGISTRY_ROSDEP_KEY_FILE}"
+    echo "  - ${rosdep_url}/${rosdep_file}"
     curl --fail --silent --show-error --user "${DEPLOY_TOKEN}" \
-        --upload-file "${workdir}/${REGISTRY_ROSDEP_KEY_FILE}" "${rosdep_url}/${REGISTRY_ROSDEP_KEY_FILE}"
+        --upload-file "${workdir}/${rosdep_file}" "${rosdep_url}/${rosdep_file}"
     echo ""
 
     echo "[publish] Done."

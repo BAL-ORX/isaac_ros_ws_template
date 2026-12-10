@@ -100,8 +100,8 @@ isaac_infra::build_docker_args_file() {
 #      (WORKSPACE scope). Sidestepped entirely by this template: the generated
 #      config is written to the USER scope instead — see render_cli_config.
 #   b. isaac_ros_common_config_utils.py — $ISAAC_ROS_WS/../scripts/.build_image_layers.yaml
-#      is the ONLY candidate (this file is byte-identical in CLI 2.3.0 and
-#      2.4.0). It pins $ISAAC_ROS_WS to some child of the workspace root.
+#      is the ONLY candidate (this file is byte-identical from CLI 2.3.0 to
+#      2.7.0). It pins $ISAAC_ROS_WS to some child of the workspace root.
 #   c. build_image_layers.py — tries $ISAAC_ROS_WS/../scripts/.isaac_ros_common-config
 #      AND $ISAAC_ROS_WS/scripts/.isaac_ros_common-config, so it is satisfied by
 #      either the workspace root or scripts/. This second candidate is what
@@ -144,8 +144,9 @@ isaac_infra::build_docker_args_file() {
 # docker_search_dirs to that file's own directory — NOT to the process cwd, and
 # not to --isaac-dir.
 #
-# Minimum CLI version: 2.4.0 (--build-only/--start-only).
-ISAAC_CLI_MIN_VERSION="2.4.0"
+# Minimum CLI version: 2.7.0 (Isaac ROS 5.1, ROS 2 Lyrical base image). The
+# workarounds below were verified against its sources.
+ISAAC_CLI_MIN_VERSION="2.7.0"
 
 # Fail early and legibly if the installed CLI predates --build-only/--start-only,
 # rather than letting click report an unhelpful "no such option".
@@ -155,7 +156,7 @@ isaac_infra::require_cli_version() {
     [[ -n "${have}" ]] || return 0
     dpkg --compare-versions "${have}" ge "${ISAAC_CLI_MIN_VERSION}" && return 0
     echo "[isaac-infra] ERROR: isaac-ros-cli ${have} is too old for this template." >&2
-    echo "[isaac-infra] Need >= ${ISAAC_CLI_MIN_VERSION} for 'isaac-ros activate --build-only/--start-only'." >&2
+    echo "[isaac-infra] Need >= ${ISAAC_CLI_MIN_VERSION} (Isaac ROS 5.1). Projects on Isaac ROS 4.x stay on template 0.7." >&2
     exit 1
 }
 
@@ -167,9 +168,9 @@ isaac_infra::container_name() {
 }
 
 # ── git-LFS false positive in the build pass ─────────────────────────────────
-# Work around a spurious "LFS file ... is missing" abort in isaac-ros-cli
-# 2.4.0's run_dev.py. TWO independent bugs have to line up for it to fire, which
-# is why it reproduces on some machines and not others:
+# Work around a spurious "LFS file ... is missing" abort in isaac-ros-cli's
+# run_dev.py (2.4.0 to 2.7.0). TWO independent bugs have to line up for it to
+# fire, which is why it reproduces on some machines and not others:
 #
 #   1. git-lfs <= 3.4.x computes the presence marker printed by `git lfs
 #      ls-files` with a bare stat() of each repo-root-relative path, resolved
@@ -589,7 +590,6 @@ isaac_infra::render_build_image_layers() {
         echo "  - ${order_str}"
         echo ""
         echo "context_overrides:"
-        echo "  noble: .."
         local key
         for key in "${IMAGE_KEY_ORDER[@]}"; do
             [[ -n "${IMAGE_CONTEXT_OVERRIDES[${key}]:-}" ]] || continue

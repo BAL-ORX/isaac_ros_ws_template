@@ -10,6 +10,7 @@ in context.
 | --- | --- |
 | `project.env` | Project identity: `PROJECT_NAME`, `REGISTRY`, `LAUNCH_PKG`, `LAUNCH_FILE` and `DEPLOY_TAG`. Every new project edits this file. |
 | `cyclone_profile.xml` | CycloneDDS network settings. To use a different file on one host, set `CYCLONEDDS_PROFILE=/path/to/other.xml`. |
+| `rosdep.yaml` | rosdep rules for keys that no other source maps, e.g. a package apt has but rosdistro does not index for this distro. |
 | `config.yaml` | Defaults for the project's code: launch arguments, ROS parameters and non-ROS settings. Also baked into the deploy image. The comment at the top of the file describes its sections and their priority. |
 | `dockerargs` | Extra `docker run` flags for the dev container, one per line. `#` comments are allowed. Must not set `CYCLONEDDS_URI`. |
 | `docker/Dockerfile.project` | Required. apt or pip packages that no `package.xml` declares. The `rosdep` dependencies are already installed one layer down. Its build context is `config/docker/`. |

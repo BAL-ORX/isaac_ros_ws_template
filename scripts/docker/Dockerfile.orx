@@ -29,9 +29,13 @@ COPY scripts/entrypoint_additions/ /usr/local/bin/scripts/entrypoint_additions/
 COPY config/entrypoint_additions/ /usr/local/bin/scripts/entrypoint_additions/
 RUN chmod +x /usr/local/bin/scripts/entrypoint_additions/*.sh 2>/dev/null || true
 
+# apt's Recommends can add gigabytes to a CUDA-heavy image, and rosdep has no
+# flag to skip them. Turn them off for every later apt call, rosdep included.
+RUN echo 'APT::Install-Recommends "false";' > /etc/apt/apt.conf.d/90-orx-no-recommends
+
 # rmw_cyclonedds_cpp is required by every project in this template.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ros-jazzy-rmw-cyclonedds-cpp \
+    ros-${ROS_DISTRO}-rmw-cyclonedds-cpp \
     && rm -rf /var/lib/apt/lists/*
 
 # Bake this project's identity into the image as $PROJECT_NAME, so a shell inside
@@ -59,13 +63,14 @@ RUN TEMPLATE_VERSION=$(cat /tmp/TEMPLATE_VERSION) \
 #
 # The rosdep_registry project's Generic Package Registry is public, so every
 # file below is fetchable with no token at all:
-# 1. bal-orx.yaml (the rosdep key -> debian package name mapping) lives in its
-#    own namespace (rosdep-index/main), independent of any one platform, and
-#    is kept up to date automatically by scripts/package_registry.sh publish.
+# 1. bal-orx-<distro>.yaml (the rosdep key -> debian package name mapping)
+#    lives in its own namespace (rosdep-index/main), independent of any one
+#    platform, and is kept up to date automatically by
+#    scripts/package_registry.sh publish.
 # 2. The .debs themselves live in a per-platform namespace,
-#    <os_version>-<arch>/main. Two exist: noble-amd64 (workstation) and
-#    noble-arm64 (Jetson) — same codename, since JetPack's userspace for Isaac
-#    ROS 4.5 is Ubuntu 24.04 too, so only the arch separates them.
+#    <distro>-<os_version>-<arch>/main, e.g. lyrical-noble-amd64 (workstation)
+#    and lyrical-noble-arm64 (Jetson). Jazzy and Lyrical both run on Ubuntu
+#    24.04, so the ROS distro has to be part of the namespace.
 #    GitLab's Debian registry is disabled for the UZH's GitLab instance, so
 #    this uses apt's flat-repository format instead, pointed at that
 #    namespace's generated Packages/Packages.gz/Release index.
@@ -79,21 +84,28 @@ RUN TEMPLATE_VERSION=$(cat /tmp/TEMPLATE_VERSION) \
 # curl accepts it. Mirroring first keeps apt away from that parser. Revert to a
 # plain `deb https://...` source once the header is fixed upstream.
 #
-# Only the build platform's namespace is mirrored, so a namespace that has not
-# been published yet breaks only that platform's build. See "How images consume
-# it" in doc/template/ORX_PACKAGE_REGISTRY.md.
+# Only the build platform's namespace is mirrored. One that has not been
+# published yet is an empty repository; rosdep then names any package it lacks.
+# See "How images consume it" in doc/template/ORX_PACKAGE_REGISTRY.md.
+#
+# config/rosdep.yaml adds the project's own rules for keys that no other source
+# maps. Its list sorts after the base image's 00-nvidia-isaac.list and before
+# the registry and rosdistro, so it fills gaps without overriding NVIDIA.
 COPY --parents src/**/package.xml /tmp/src
-RUN echo "yaml https://gitlab.uzh.ch/api/v4/projects/14021/packages/generic/rosdep-index/main/bal-orx.yaml" \
+COPY config/rosdep.yaml /etc/ros/rosdep/orx-project.yaml
+RUN echo "yaml file:///etc/ros/rosdep/orx-project.yaml" \
+        > /etc/ros/rosdep/sources.list.d/05-orx-project.list \
+    && echo "yaml https://gitlab.uzh.ch/api/v4/projects/14021/packages/generic/rosdep-index/main/bal-orx-${ROS_DISTRO}.yaml" \
         >> /etc/ros/rosdep/sources.list.d/10-bal-orx.list \
-    && ORX_BASE="https://gitlab.uzh.ch/api/v4/projects/14021/packages/generic/noble-$(dpkg --print-architecture)/main" \
+    && ORX_BASE="https://gitlab.uzh.ch/api/v4/projects/14021/packages/generic/${ROS_DISTRO}-noble-$(dpkg --print-architecture)/main" \
     && mkdir -p /opt/orx-repo \
-    && curl -fsSL "${ORX_BASE}/Packages" -o /opt/orx-repo/Packages \
+    && { curl -fsSL "${ORX_BASE}/Packages" -o /opt/orx-repo/Packages || : > /opt/orx-repo/Packages; } \
     && awk '/^Filename: /{print $2}' /opt/orx-repo/Packages \
         | while read -r deb; do \
               curl -fsSL "${ORX_BASE}/${deb#./}" -o "/opt/orx-repo/$(basename "${deb}")" || exit 1; \
           done \
     && echo "deb [trusted=yes] file:///opt/orx-repo ./" > /etc/apt/sources.list.d/bal-orx.list \
     && apt-get update \
-    && rosdep update --rosdistro ${ROS_DISTRO:-jazzy} \
-    && rosdep install --rosdistro ${ROS_DISTRO:-jazzy} --from-paths /tmp/src --ignore-src -y \
+    && rosdep update --rosdistro ${ROS_DISTRO} \
+    && rosdep install --rosdistro ${ROS_DISTRO} --from-paths /tmp/src --ignore-src -y \
     && rm -rf /tmp/src /var/lib/apt/lists/*

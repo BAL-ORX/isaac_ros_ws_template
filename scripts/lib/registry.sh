@@ -6,25 +6,26 @@
 
 REGISTRY_PROJECT_ID="${REGISTRY_PROJECT_ID:-14021}"
 REGISTRY_API="https://gitlab.uzh.ch/api/v4/projects/${REGISTRY_PROJECT_ID}/packages/generic"
-# Read by package_registry.sh, which shellcheck analyses as a separate file.
-# shellcheck disable=SC2034
-REGISTRY_ROSDEP_KEY_FILE="bal-orx.yaml"
-
-# Per-platform apt-repo namespace: <os_version>-<arch>/main. Keeping the OS
-# codename and the architecture both in the namespace means each platform gets
-# its own pool of .debs and its own Packages/Packages.gz/Release without
-# touching any other. Two exist today: noble-amd64 (workstation dev container)
-# and noble-arm64 (Jetson) — same codename, since JetPack's userspace for
-# Isaac ROS 4.5 is also Ubuntu 24.04, so the arch alone separates them.
+# Per-platform apt-repo namespace: <distro>-<os_version>-<arch>/main, e.g.
+# lyrical-noble-amd64 (workstation dev container) and lyrical-noble-arm64
+# (Jetson). Each platform gets its own pool of .debs and its own
+# Packages/Packages.gz/Release without touching any other. The ROS distro is
+# part of the key because Jazzy and Lyrical share Ubuntu 24.04 noble.
 isaac_infra::registry_platform_url() {
-    local os_version="$1" arch="$2"
-    echo "${REGISTRY_API}/${os_version}-${arch}/main"
+    local distro="$1" os_version="$2" arch="$3"
+    echo "${REGISTRY_API}/${distro}-${os_version}-${arch}/main"
 }
 
-# bal-orx.yaml is not platform-specific (rosdep's yaml format already nests
+# rosdep key file for one ROS distro. rosdep's yaml format nests mappings by OS
+# codename only, so two distros on noble need separate files.
+isaac_infra::registry_rosdep_file() {
+    echo "bal-orx-$1.yaml"
+}
+
+# The rosdep key file is not platform-specific (rosdep's yaml format already nests
 # package mappings under <os_name>/<os_version>), so it lives in its own
 # namespace, decoupled from any one platform's apt repo. Note there is no arch
-# level in that format: noble-amd64 and noble-arm64 publishes both write the
+# level in that format: amd64 and arm64 publishes both write the
 # same ubuntu/noble entry, which is safe only because the debian package name
 # is arch-independent (the arch lives in the .deb filename and the Packages
 # stanza's Architecture: field). See "One rosdep entry for both architectures" in

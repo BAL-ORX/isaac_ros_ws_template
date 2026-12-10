@@ -103,7 +103,7 @@ unset _f
 # ── Structural checks ────────────────────────────────────────────────────────
 check_files() {
     local required=(
-        config/project.env config/cyclone_profile.xml config/dockerargs
+        config/project.env config/cyclone_profile.xml config/rosdep.yaml config/dockerargs
         config/docker/Dockerfile.project config/entrypoint_additions/README.md
         .dockerignore
         scripts/run_dev.sh scripts/launch.sh scripts/build_package.sh
@@ -152,7 +152,7 @@ check_C1() {
 
 check_C2() {
     code_only scripts/docker/Dockerfile.orx 2>/dev/null | grep -q 'rmw-cyclonedds-cpp' \
-        || fail "ros-jazzy-rmw-cyclonedds-cpp is not installed in scripts/docker/Dockerfile.orx"
+        || fail "ros-\${ROS_DISTRO}-rmw-cyclonedds-cpp is not installed in scripts/docker/Dockerfile.orx"
     code_only config/docker/Dockerfile.project 2>/dev/null | grep -q 'rmw-cyclonedds' \
         && fail "rmw-cyclonedds is installed in config/docker/Dockerfile.project; it belongs in Dockerfile.orx"
     return 0
@@ -235,7 +235,7 @@ check_C8() {
     fi
     local key
     while read -r key; do
-        case "${key}" in noble|isaac_ros|orx) continue ;; esac
+        case "${key}" in isaac_ros|orx) continue ;; esac
         fail "key '${key}' has a context_override; it must default to config/docker/"
     done < <(awk '/^context_overrides:/{f=1;next}
                   f && /^[[:space:]]+[A-Za-z_]+:/{k=$1; sub(/:$/,"",k); print k; next}
@@ -632,8 +632,8 @@ check_ENV_cli() {
     command -v isaac-ros &>/dev/null || { warn "isaac-ros not on PATH"; return 0; }
     have="$(dpkg-query -W -f='${Version}' isaac-ros-cli 2>/dev/null)"
     [[ -n "${have}" ]] || { warn "isaac-ros-cli not installed via dpkg; version unverifiable"; return 0; }
-    dpkg --compare-versions "${have}" ge "${min:-2.4.0}" \
-        || warn "isaac-ros-cli ${have} is older than the required ${min:-2.4.0}"
+    dpkg --compare-versions "${have}" ge "${min:-2.7.0}" \
+        || warn "isaac-ros-cli ${have} is older than the required ${min:-2.7.0}"
 }
 
 check_ENV_rmem() {

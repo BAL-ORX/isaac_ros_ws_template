@@ -6,7 +6,7 @@
 # what a developer's ./run_dev_orx.sh pulls.
 #
 # Requires: SHELL-executor runners ($ORX_SHELL_TAG, plus amd64 / arm64) that
-# have docker and isaac-ros-cli >= 2.4.0 installed. The dev image is produced by
+# have docker and isaac-ros-cli >= 2.7.0 installed. The dev image is produced by
 # the Isaac ROS CLI, which is a host-installed tool, not something a
 # docker-executor job can reasonably provide. Also job-token access to any git
 # submodules (see scripts/ci/README.md).

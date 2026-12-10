@@ -16,5 +16,5 @@ FROM ${BASE_IMAGE}
 
 # Add any project-specific apt packages here, e.g.:
 # RUN apt-get update && apt-get install -y --no-install-recommends \
-#     ros-jazzy-my-dep \
+#     ros-lyrical-my-dep \
 #     && rm -rf /var/lib/apt/lists/*

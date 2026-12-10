@@ -23,7 +23,7 @@ variables:
   # Each architecture-specific job also asks for a runner tagged `amd64` or
   # `arm64`.
   ORX_DOCKER_TAG: "docker"       # any docker-executor runner
-  ORX_SHELL_TAG: "isaac-ros"     # shell executor with docker + isaac-ros-cli >= 2.4.0
+  ORX_SHELL_TAG: "isaac-ros"     # shell executor with docker + isaac-ros-cli >= 2.7.0
 
   # ── Architectures ──────────────────────────────────────────────────────────
   # amd64 is always built and tested. With "true", the dev image, colcon
