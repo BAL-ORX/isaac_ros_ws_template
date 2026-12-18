@@ -62,8 +62,9 @@ cmd_build() {
     set -u
 
     ( cd "${pkg_dir}" \
-        && bloom-generate rosdebian --os-name "${OS_NAME}" --os-version "${OS_VERSION}" --ros-distro "${ROS_DISTRO}" \
+        && isaac_infra::bloom_generate rosdebian --os-name "${OS_NAME}" --os-version "${OS_VERSION}" --ros-distro "${ROS_DISTRO}" \
         && isaac_infra::rename_debian_packages "debian" "${DEB_NAME_INSERT}" \
+        && isaac_infra::tolerate_unpackaged_libs "debian/rules" \
         && fakeroot debian/rules binary )
 
     echo "Built:"

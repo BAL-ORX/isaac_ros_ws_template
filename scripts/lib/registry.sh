@@ -57,6 +57,36 @@ isaac_infra::rename_debian_packages() {
     done < <(grep '^Package: ' "${control}" | awk '{print $2}')
 }
 
+# bloom-generate, with package.xml conditions evaluated against the
+# environment as rosdep does, so that e.g. $ISAAC_ROS_PLATFORM conditions reach
+# the .deb's Depends. bloom itself only knows ROS_VERSION, ROS_DISTRO and
+# ROS_PYTHON_VERSION.
+# Args: bloom-generate's arguments.
+isaac_infra::bloom_generate() {
+    python3 - "$@" <<'PYEOF'
+import os
+import sys
+
+import bloom.generators.common as common
+from bloom.commands.generate import main
+
+bloom_context = common.package_conditional_context
+common.package_conditional_context = lambda distro: {**os.environ, **bloom_context(distro)}
+sys.argv[0] = 'bloom-generate'
+sys.exit(main())
+PYEOF
+}
+
+# Let dpkg-shlibdeps skip linked libraries without shlibs info, such as CUDA's
+# or the JetPack ones the container runtime mounts. Runtime dependencies come
+# from package.xml through rosdep either way.
+# Args: $1 = bloom-generated debian/rules.
+isaac_infra::tolerate_unpackaged_libs() {
+    grep -q 'dh_shlibdeps -l' "$1" \
+        || { echo "[registry] ERROR: no 'dh_shlibdeps -l' in $1" >&2; return 1; }
+    sed -i 's/dh_shlibdeps -l/dh_shlibdeps --dpkg-shlibdeps-params=--ignore-missing-info -l/' "$1"
+}
+
 # Merge new dpkg-scanpackages output into the registry's existing Packages
 # file, deduping by (Package, Version) so a republish of the same version
 # replaces rather than duplicates. Never touches old .deb files — only the

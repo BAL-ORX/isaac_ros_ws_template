@@ -126,7 +126,12 @@ tag.
 
 Runs `bloom-generate rosdebian`, renames the package (see
 [Package naming](#package-naming)) and builds it with
-`fakeroot debian/rules binary`. The following environment variables have
+`fakeroot debian/rules binary`. `package.xml` conditions are evaluated against
+the environment, as in `rosdep`, so a dependency on
+`$ISAAC_ROS_PLATFORM == amd64` lands only in the amd64 `.deb`; the dev image
+sets that variable. Linked libraries that no package describes, such as CUDA's
+or those JetPack mounts into the container, add no `Depends:`; declare them in
+`package.xml`. The following environment variables have
 defaults that are correct on both platforms. Set them only when
 cross-building:
 
