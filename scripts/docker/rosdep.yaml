@@ -1,0 +1,10 @@
+# rosdep.yaml — template rosdep rules
+#
+# Keys that any ORX project may depend on and that neither NVIDIA's list nor
+# rosdistro maps. Project rules in config/rosdep.yaml take precedence.
+
+# V4L2 codec libraries of DeepStream, from NVIDIA's Isaac ROS apt repository.
+# Jetson needs no package: the host mounts them into the container.
+nvv4l2:
+  ubuntu:
+    noble: [nvv4l2]

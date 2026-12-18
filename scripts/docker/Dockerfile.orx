@@ -18,6 +18,11 @@ ENV CYCLONEDDS_URI=${CYCLONEDDS_URI:-/workspaces/isaac_ros-dev/config/cyclone_pr
 ARG ROS_DOMAIN_ID
 ENV ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-1}
 
+# amd64, arm64-jetpack or arm64-fastos, passed by `isaac-ros activate`.
+# package.xml conditions read it, in rosdep here and in bloom.
+ARG ISAAC_ROS_PLATFORM
+ENV ISAAC_ROS_PLATFORM=${ISAAC_ROS_PLATFORM}
+
 # Merge template-level and project-level container-startup scripts into the
 # single directory the base image's workspace-entrypoint.sh scans. Filenames
 # must be unique across both source dirs and follow the NN-name.sh numeric
@@ -88,13 +93,18 @@ RUN TEMPLATE_VERSION=$(cat /tmp/TEMPLATE_VERSION) \
 # published yet is an empty repository; rosdep then names any package it lacks.
 # See "How images consume it" in doc/template/ORX_PACKAGE_REGISTRY.md.
 #
-# config/rosdep.yaml adds the project's own rules for keys that no other source
-# maps. Its list sorts after the base image's 00-nvidia-isaac.list and before
-# the registry and rosdistro, so it fills gaps without overriding NVIDIA.
+# config/rosdep.yaml and scripts/docker/rosdep.yaml add the project's and the
+# template's rules for keys that no other source maps. Their lists sort after
+# the base image's 00-nvidia-isaac.list and before the registry and rosdistro,
+# so they fill gaps without overriding NVIDIA; project rules win over template
+# rules.
 COPY --parents src/**/package.xml /tmp/src
 COPY config/rosdep.yaml /etc/ros/rosdep/orx-project.yaml
+COPY scripts/docker/rosdep.yaml /etc/ros/rosdep/orx-template.yaml
 RUN echo "yaml file:///etc/ros/rosdep/orx-project.yaml" \
         > /etc/ros/rosdep/sources.list.d/05-orx-project.list \
+    && echo "yaml file:///etc/ros/rosdep/orx-template.yaml" \
+        > /etc/ros/rosdep/sources.list.d/06-orx-template.list \
     && echo "yaml https://gitlab.uzh.ch/api/v4/projects/14021/packages/generic/rosdep-index/main/bal-orx-${ROS_DISTRO}.yaml" \
         >> /etc/ros/rosdep/sources.list.d/10-bal-orx.list \
     && ORX_BASE="https://gitlab.uzh.ch/api/v4/projects/14021/packages/generic/${ROS_DISTRO}-noble-$(dpkg --print-architecture)/main" \

@@ -108,7 +108,7 @@ check_files() {
         .dockerignore
         scripts/run_dev.sh scripts/launch.sh scripts/build_package.sh
         scripts/deploy.sh scripts/doctor.sh scripts/lib/common.sh
-        scripts/docker/Dockerfile.orx scripts/docker/Dockerfile.deploy
+        scripts/docker/Dockerfile.orx scripts/docker/Dockerfile.deploy scripts/docker/rosdep.yaml
         scripts/NOEDIT.md scripts/TEMPLATE_VERSION
         scripts/entrypoint_additions/README.md
         run_dev_orx.sh launch_orx.sh build_package_orx.sh

@@ -122,7 +122,8 @@ WORKSPACE/
     ├── entrypoint_additions/   — template container-startup scripts (NN 00-49)
     ├── docker/
     │   ├── Dockerfile.orx      — generic infra layer
-    │   └── Dockerfile.deploy   — standalone deploy image, plain `docker build`
+    │   ├── Dockerfile.deploy   — standalone deploy image, plain `docker build`
+    │   └── rosdep.yaml         — template rosdep rules, e.g. nvv4l2
     ├── ci/                     — opt-in GitLab pipeline templates
     │   ├── README.md           — variables, runners, the opt-in contract, badges
     │   ├── badge.sh            — writes the template-version and arm64 badges
@@ -181,7 +182,8 @@ changes the image config and adds no layer.
 `package.xml` can `<depend>` on an internal ORX package and the
 `rosdep install` in the same layer resolves it. It adds
 `rosdep-index/main/bal-orx-${ROS_DISTRO}.yaml` as a rosdep source, and
-`config/rosdep.yaml` (as `05-orx-project.list`, after the base image's
+`config/rosdep.yaml` and `scripts/docker/rosdep.yaml` (as
+`05-orx-project.list` and `06-orx-template.list`, after the base image's
 `00-nvidia-isaac.list`) for keys no other source maps. apt Recommends are off
 for this and every later layer. It also curls
 the build platform's `${ROS_DISTRO}-noble-<arch>/main` flat apt repository into `/opt/orx-repo`,
